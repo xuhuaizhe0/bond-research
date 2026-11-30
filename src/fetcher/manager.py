@@ -11,7 +11,7 @@ from typing import Any
 import pandas as pd
 
 from src.calculator.alerts import evaluate_alerts
-from src.calculator.spreads import compute_all_spreads
+from src.calculator.spreads import compute_all_spreads, compute_funding_percentiles, detect_yield_anomalies
 from src.config import AppPaths, get_curve_keys, load_config, resolve_paths
 
 from .akshare_adapter import AkShareAdapter
@@ -491,14 +491,66 @@ class YieldDataManager:
         self._write_parquet(combined, self.paths.macro_drivers_file)
         return combined, notes
 
-    def _update_regional_spreads(self) -> tuple[pd.DataFrame, list[str]]:
-        df, notes = self.regional.load_all()
-        if not df.empty:
-            self._write_parquet(df, self.paths.regional_spreads_file)
-        elif self.paths.regional_spreads_file.exists():
-            # Keep empty parquet synced if user deleted manual files
-            self._write_parquet(df, self.paths.regional_spreads_file)
-        return df, notes
+    def _update_regional_spreads(
+        self,
+        *,
+        mode: str = "incremental",
+        source: str = "auto",
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> tuple[pd.DataFrame, list[str]]:
+        notes: list[str] = []
+        existing = self.load_regional_spreads()
+        ex_ifind = (
+            existing[existing["source"] == "ifind_edb"].copy()
+            if not existing.empty and "source" in existing.columns
+            else empty_regional_frame()
+        )
+
+        reg_edb_cfg = (self.config.get("regional", {}) or {}).get("ifind_regional_edb", {}) or {}
+        if source in ("auto", "ifind") and reg_edb_cfg and self.ifind.enabled:
+            cfg_start = start_date or str(self.config.get("start_date", "2015-01-01"))
+            eff_end = end_date or date.today().isoformat()
+            lookback = int(self.config.get("incremental_lookback_days", 5))
+
+            if mode == "full" or ex_ifind.empty:
+                r_start = cfg_start
+            else:
+                max_dt = str(ex_ifind["date"].max())
+                back_dt = (pd.to_datetime(max_dt).date() - timedelta(days=lookback)).isoformat()
+                r_start = min(eff_end, max(cfg_start, back_dt))
+
+            try:
+                incoming_ifind = self.ifind.fetch_regional_edb(None, r_start, eff_end)
+                if not incoming_ifind.empty:
+                    ex_ifind = (
+                        pd.concat([ex_ifind, incoming_ifind], ignore_index=True)
+                        if not ex_ifind.empty
+                        else incoming_ifind
+                    )
+                    ex_ifind = ex_ifind.drop_duplicates(
+                        subset=["date", "province", "rating", "tenor"], keep="last"
+                    )
+            except Exception as exc:
+                notes.append(f"iFinD区域利差抓取失败: {exc}")
+
+        manual_df, man_notes = self.regional.load_all()
+        notes.extend(man_notes)
+
+        parts = [p for p in (ex_ifind, manual_df) if p is not None and not p.empty]
+        if parts:
+            combined = (
+                pd.concat(parts, ignore_index=True)
+                .drop_duplicates(subset=["date", "province", "rating", "tenor"], keep="last")
+                .sort_values(["date", "rating", "tenor", "province"])
+                .reset_index(drop=True)
+            )
+        else:
+            combined = empty_regional_frame()
+
+        if not combined.empty or self.paths.regional_spreads_file.exists():
+            self._write_parquet(combined, self.paths.regional_spreads_file)
+        return combined, notes
 
     def _build_v2_coverage(
         self,
@@ -546,7 +598,11 @@ class YieldDataManager:
                 "updated_at": updated_at,
             })
 
-        reg_provinces = int(regional_df["province"].nunique()) if not regional_df.empty else 0
+        reg_provinces = (
+            int(regional_df[regional_df["province"] != "全国"]["province"].nunique())
+            if not regional_df.empty
+            else 0
+        )
         return {
             "wealth_indices": wealth_rows,
             "macro_indicators": macro_rows,
@@ -638,7 +694,12 @@ class YieldDataManager:
         if macro_notes:
             adapter_errors["macro_notes"] = "; ".join(macro_notes)
 
-        regional_df, regional_notes = self._update_regional_spreads()
+        regional_df, regional_notes = self._update_regional_spreads(
+            mode=mode,
+            source=source,
+            start_date=start_date,
+            end_date=end_date,
+        )
         if regional_notes:
             adapter_errors["regional_notes"] = "; ".join(regional_notes)
 
@@ -659,6 +720,18 @@ class YieldDataManager:
         metrics_df = compute_all_spreads(merged_df, self.config, funding_df=funding_df)
         quality_report = self._build_quality_report(merged_df, funding_df, curve_keys, now_ts)
         v2_coverage = self._build_v2_coverage(wealth_df, macro_df, regional_df, now_ts)
+        alerts_cfg = self.config.get("alerts", {}) or {}
+        regime_cfg = self.config.get("percentile_regimes", {}) or {}
+        funding_percentiles = compute_funding_percentiles(
+            funding_df,
+            full_cycle_start=str(regime_cfg.get("full_cycle_start", "2015-01-01")),
+            min_coverage_ratio=float(alerts_cfg.get("percentile_min_coverage_ratio", 0.6)),
+        )
+        yield_anomalies = detect_yield_anomalies(
+            merged_df,
+            daily_jump_bp=float(alerts_cfg.get("anomaly_daily_jump_bp", 50.0)),
+            inversion_bp=float(alerts_cfg.get("anomaly_rating_inversion_bp", 10.0)),
+        )
 
         curve_sources = (
             merged_df.sort_values("date")
@@ -680,6 +753,7 @@ class YieldDataManager:
         max_win_end = max(w[1] for w in per_curve_windows.values())
 
         status: dict[str, Any] = {
+            "calc_version": str(self.config.get("calc_version", "2.1.0")),
             "updated_at": now_ts,
             "mode": mode,
             "requested_source": source,
@@ -704,6 +778,8 @@ class YieldDataManager:
             "curve_coverage": curve_date_ranges,
             "curve_quality_report": quality_report,
             "v2_coverage": v2_coverage,
+            "funding_percentiles": funding_percentiles,
+            "yield_anomalies": yield_anomalies,
             "ifind_cross_check": cross_check,
             "adapter_errors": adapter_errors,
         }

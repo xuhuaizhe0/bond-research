@@ -160,3 +160,95 @@ def build_event_trajectories(
             })
 
     return pd.DataFrame(records)
+
+
+def build_single_event_cross_rating(
+    metrics_df: pd.DataFrame,
+    event: dict[str, Any],
+    *,
+    benchmark: str = "CDB",
+    tenor: str = "3Y",
+    pre_days: int = 20,
+    post_days: int = 40,
+    horizons: Sequence[int] = (5, 10, 20, 40),
+) -> dict[str, Any]:
+    """Compare credit & rating spreads across AAA/AA+/AA/AA(2) around a single event date."""
+    if metrics_df is None or metrics_df.empty or not event:
+        return {"has_data": False, "event": event or {}, "summary_rows": [], "trajectories": {}}
+
+    ev_date = str(event.get("date", ""))
+    series_specs: list[tuple[str, str, str, str]] = [
+        ("AAA 信用利差", "credit_spread", benchmark, "AAA"),
+        ("AA+ 信用利差", "credit_spread", benchmark, "AA+"),
+        ("AA 信用利差", "credit_spread", benchmark, "AA"),
+        ("AA(2) 信用利差", "credit_spread", benchmark, "AA(2)"),
+        ("AA+-AAA 等级利差", "adjacent_rating_spread", "AAA", "AA+-AAA"),
+        ("AA-AA+ 等级利差", "adjacent_rating_spread", "AA+", "AA-AA+"),
+        ("AA(2)-AAA 等级利差", "rating_spread", "AAA", "AA(2)-AAA"),
+    ]
+
+    summary_rows: list[dict[str, Any]] = []
+    trajectories: dict[str, list[dict[str, Any]]] = {}
+    t0_actual: str | None = None
+
+    for label, mtype, bench_val, r_val in series_specs:
+        sub = _filter_metric_series(
+            metrics_df,
+            metric_type=mtype,
+            benchmark=bench_val,
+            rating=r_val,
+            tenor=tenor,
+        )
+        if sub.empty:
+            continue
+        dates = sub["date"].tolist()
+        vals = pd.to_numeric(sub["value_bp"], errors="coerce").to_numpy(dtype="float64")
+        date_arr = np.asarray(dates, dtype="object")
+        idx0 = int(np.searchsorted(date_arr, ev_date, side="left"))
+        if idx0 >= len(dates):
+            continue
+        t0_val = float(vals[idx0])
+        if np.isnan(t0_val):
+            continue
+        if t0_actual is None:
+            t0_actual = dates[idx0]
+
+        s_row: dict[str, Any] = {
+            "series_label": label,
+            "t0_date": dates[idx0],
+            "t0_bp": round(t0_val, 2),
+        }
+        for h in horizons:
+            key_h = f"d_{h}d_bp"
+            if idx0 + h < len(vals) and not np.isnan(vals[idx0 + h]):
+                s_row[key_h] = round(float(vals[idx0 + h]) - t0_val, 2)
+            else:
+                s_row[key_h] = None
+        # Latest point change since T0
+        s_row["d_latest_bp"] = round(float(vals[-1]) - t0_val, 2) if not np.isnan(vals[-1]) else None
+        s_row["latest_date"] = dates[-1]
+        summary_rows.append(s_row)
+
+        lo = max(0, idx0 - pre_days)
+        hi = min(len(dates), idx0 + post_days + 1)
+        traj_pts: list[dict[str, Any]] = []
+        for idx in range(lo, hi):
+            if np.isnan(vals[idx]):
+                continue
+            traj_pts.append({
+                "day_offset": idx - idx0,
+                "date": dates[idx],
+                "value_bp": round(float(vals[idx]), 2),
+                "delta_from_t0_bp": round(float(vals[idx]) - t0_val, 2),
+            })
+        trajectories[label] = traj_pts
+
+    return {
+        "has_data": bool(summary_rows),
+        "event": event,
+        "t0_actual": t0_actual,
+        "benchmark": benchmark,
+        "tenor": tenor,
+        "summary_rows": summary_rows,
+        "trajectories": trajectories,
+    }

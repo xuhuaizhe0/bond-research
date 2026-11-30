@@ -688,6 +688,14 @@ table.fin-table tbody tr:hover {
   margin-top: 12px;
 }
 
+.mb-12 {
+  margin-bottom: 12px;
+}
+
+.kpi-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .empty-guide {
   background: var(--bg-subtle);
   border: 1px dashed var(--border-strong);
@@ -722,6 +730,19 @@ table.fin-table tbody tr:hover {
   background: #ffffff;
   border: 1px solid var(--border);
   color: var(--text-secondary);
+}
+
+.prov-chip.clickable {
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s ease;
+}
+
+.prov-chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
 }
 
 @media (max-width: 1180px) {

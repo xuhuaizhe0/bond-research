@@ -161,17 +161,33 @@ def build_v2_analytics_bundle(
 
     has_regional = regional_df is not None and not regional_df.empty
     regional_combos: dict[str, Any] = {}
+    combo_options: list[dict[str, str]] = []
     if has_regional:
-        for r in list(config.get("regional", {}).get("supported_ratings", ["AAA", "AA+", "AA", "AA(2)"])):
-            for t_raw in list(config.get("regional", {}).get("supported_tenors", [1, 3, 5])):
-                tenor = f"{t_raw}Y"
-                res = compute_regional_analytics(regional_df, metrics_df, rating=r, tenor=tenor, benchmark="CDB")
-                if res.get("has_data"):
-                    regional_combos[f"{r}_{tenor}"] = res
+        seen_pairs = (
+            regional_df[["rating", "tenor"]]
+            .dropna()
+            .drop_duplicates()
+            .values.tolist()
+        )
+        # Prioritize balanced-weighted, median, arithmetic mean first, then others
+        priority = {("全评级(超额利差)", "余额平均"): 0, ("全评级(超额利差)", "中位数"): 1, ("全评级(超额利差)", "算术平均"): 2}
+        seen_pairs.sort(key=lambda pair: (priority.get((str(pair[0]), str(pair[1])), 99), str(pair[0]), str(pair[1])))
+        for r_raw, t_raw in seen_pairs:
+            r_str = str(r_raw)
+            t_str = str(t_raw)
+            res = compute_regional_analytics(regional_df, metrics_df, rating=r_str, tenor=t_str, benchmark="CDB")
+            if res.get("has_data"):
+                c_key = f"{r_str}_{t_str}"
+                regional_combos[c_key] = res
+                combo_options.append({"key": c_key, "label": f"{r_str} · {t_str}"})
+
+    default_combo = combo_options[0]["key"] if combo_options else ""
 
     regional_payload = {
         "has_data": bool(regional_combos),
         "provinces_31": PROVINCES_31,
+        "combo_options": combo_options,
+        "default_combo": default_combo,
         "combos": regional_combos,
         "template_csv": REGIONAL_TEMPLATE_CSV,
         "import_hint": "data/manual_import/regional/",

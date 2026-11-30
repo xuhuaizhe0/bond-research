@@ -33,9 +33,11 @@ def test_static_site_outputs_and_relative_paths() -> None:
     v2 = json.loads(v2_text)
     assert len(boot["thermometer_rows"]["CDB"]) >= 15
     assert len(boot["curve_quality_report"]) == 9
-    assert len(boot["historical_events"]) == 6
+    assert len(boot["historical_events"]) == 8
+    assert boot.get("calc_version")
     assert len(series["dates"]) > 2500
     assert "AA(2)" in series["credit_spread"]["CDB"]["3Y"]
+    assert "rating_accel" in series
     assert len(series["credit_spread"]["CDB"]["3Y"]["AA(2)"]) == len(series["dates"])
     assert "wealth_nav" in v2 and "macro" in v2 and "regional" in v2
 

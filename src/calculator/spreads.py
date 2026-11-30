@@ -23,6 +23,8 @@ METRIC_COLUMNS = [
     "delta_20d_bp",
     "delta_ytd_bp",
     "delta_20d_zscore",
+    "accel_20d_bp",
+    "accel_pos_streak",
     "pct_1y",
     "pct_3y",
     "pct_5y",
@@ -185,6 +187,14 @@ def _finalize_series_metrics(
     )
 
     delta_20 = vals - vals.shift(20)
+    accel_20 = delta_20 - delta_20.shift(20)
+    accel_streak = np.zeros(len(vals), dtype="int64")
+    cur_streak = 0
+    for idx_a, a_val in enumerate(accel_20.to_numpy(dtype="float64")):
+        if not np.isnan(a_val):
+            cur_streak = (cur_streak + 1) if a_val > 0.0 else 0
+        accel_streak[idx_a] = cur_streak
+
     zscore_20 = _compute_rolling_zscore(dt_idx, delta_20, years=3, min_samples=max(60, int(round(120 * min_coverage_ratio))))
     sample_3y = _count_valid_in_window(dt_idx, arr, years=3)
     sample_5y = _count_valid_in_window(dt_idx, arr, years=5)
@@ -203,6 +213,8 @@ def _finalize_series_metrics(
         "delta_20d_bp": delta_20,
         "delta_ytd_bp": _compute_ytd_delta(dt_series, vals),
         "delta_20d_zscore": zscore_20,
+        "accel_20d_bp": accel_20,
+        "accel_pos_streak": accel_streak,
         "pct_1y": pcts[1],
         "pct_3y": pcts[3],
         "pct_5y": pcts[5],
@@ -562,3 +574,157 @@ def pick_primary_rating_spread(metrics_df: pd.DataFrame, tenor: str = "3Y") -> s
         if candidate in available:
             return candidate
     return None
+
+
+def compute_funding_percentiles(
+    funding_df: pd.DataFrame | None,
+    *,
+    full_cycle_start: str = "2015-01-01",
+    min_coverage_ratio: float = 0.6,
+) -> dict[str, Any]:
+    """Compute latest values, 5D/20D changes (BP), and historical percentiles for DR007, R007, and R007-DR007."""
+    if funding_df is None or funding_df.empty:
+        return {}
+
+    work = funding_df.copy()
+    work["date"] = pd.to_datetime(work["date"]).dt.strftime("%Y-%m-%d")
+    work["rate_pct"] = pd.to_numeric(work["rate_pct"], errors="coerce")
+    work = work.dropna(subset=["date", "rate_key", "rate_pct"])
+    if work.empty:
+        return {}
+
+    series_specs: list[tuple[str, str, pd.DataFrame, float]] = []
+    for rk in ("DR007", "R007"):
+        sub = (
+            work[work["rate_key"] == rk][["date", "rate_pct"]]
+            .drop_duplicates(subset=["date"], keep="last")
+            .sort_values("date")
+            .rename(columns={"rate_pct": "val"})
+        )
+        if not sub.empty:
+            series_specs.append((rk, "%", sub, 100.0))
+
+    dr = work[work["rate_key"] == "DR007"][["date", "rate_pct"]].drop_duplicates(subset=["date"], keep="last")
+    r7 = work[work["rate_key"] == "R007"][["date", "rate_pct"]].drop_duplicates(subset=["date"], keep="last")
+    if not dr.empty and not r7.empty:
+        sp = pd.merge(r7, dr, on="date", how="inner", suffixes=("_r7", "_dr")).sort_values("date")
+        sp["val"] = (sp["rate_pct_r7"] - sp["rate_pct_dr"]) * 100.0
+        series_specs.append(("R007-DR007", "BP", sp[["date", "val"]], 1.0))
+
+    out: dict[str, Any] = {}
+    for key, unit, df_s, bp_mult in series_specs:
+        dt_ser = pd.to_datetime(df_s["date"])
+        vals = df_s["val"].astype(float)
+        arr = vals.to_numpy(dtype="float64")
+        pcts = compute_rolling_percentiles(dt_ser, vals, years_list=(1, 3), min_coverage_ratio=min_coverage_ratio)
+        pct_2015 = _compute_regime_expanding_percentile(
+            df_s["date"].tolist(),
+            arr,
+            full_cycle_start,
+            max(120, int(round(250 * min_coverage_ratio))),
+        )
+        last_v = float(vals.iloc[-1])
+        d5 = (last_v - float(vals.iloc[-6])) * bp_mult if len(vals) >= 6 else None
+        d20 = (last_v - float(vals.iloc[-21])) * bp_mult if len(vals) >= 21 else None
+        p1 = pcts[1].iloc[-1]
+        p3 = pcts[3].iloc[-1]
+        p_all = pct_2015[-1]
+        out[key] = {
+            "key": key,
+            "unit": unit,
+            "latest_date": str(df_s["date"].iloc[-1]),
+            "latest_value": round(last_v, 4 if unit == "%" else 2),
+            "delta_5d_bp": round(float(d5), 2) if d5 is not None else None,
+            "delta_20d_bp": round(float(d20), 2) if d20 is not None else None,
+            "pct_1y": round(float(p1), 1) if pd.notna(p1) else None,
+            "pct_3y": round(float(p3), 1) if pd.notna(p3) else None,
+            "pct_since_2015": round(float(p_all), 1) if pd.notna(p_all) else None,
+        }
+    return out
+
+
+def detect_yield_anomalies(
+    yield_df: pd.DataFrame | None,
+    *,
+    daily_jump_bp: float = 50.0,
+    inversion_bp: float = 10.0,
+    lookback_days: int = 120,
+) -> dict[str, Any]:
+    """Audit raw yield curves for non-positive values, daily jumps, and cross-rating inversions."""
+    if yield_df is None or yield_df.empty:
+        return {"total_count": 0, "recent_count": 0, "has_severe": False, "recent_items": []}
+
+    work = yield_df.copy()
+    work["date"] = pd.to_datetime(work["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    work["yield_pct"] = pd.to_numeric(work["yield_pct"], errors="coerce")
+    work = work.dropna(subset=["date", "curve_key", "tenor", "yield_pct"]).sort_values(["curve_key", "tenor", "date"])
+    if work.empty:
+        return {"total_count": 0, "recent_count": 0, "has_severe": False, "recent_items": []}
+
+    max_dt = pd.to_datetime(work["date"].max())
+    cutoff_str = (max_dt - pd.Timedelta(days=int(lookback_days))).strftime("%Y-%m-%d")
+    items: list[dict[str, Any]] = []
+
+    # 1. Non-positive yields
+    bad_nonpos = work[work["yield_pct"] <= 0.0]
+    for _, row in bad_nonpos.iterrows():
+        items.append({
+            "date": str(row["date"]),
+            "anomaly_type": "非正收益率",
+            "severity": "warning",
+            "curve_or_pair": str(row["curve_key"]),
+            "tenor": str(row["tenor"]),
+            "detail": f"收益率异常={float(row['yield_pct']):.4f}%",
+        })
+
+    # 2. Single-day jump >= daily_jump_bp
+    work["_prev_y"] = work.groupby(["curve_key", "tenor"])["yield_pct"].shift(1)
+    work["_jump_bp"] = (work["yield_pct"] - work["_prev_y"]).abs() * 100.0
+    jumps = work[work["_jump_bp"] >= float(daily_jump_bp)]
+    for _, row in jumps.iterrows():
+        diff_bp = (float(row["yield_pct"]) - float(row["_prev_y"])) * 100.0
+        items.append({
+            "date": str(row["date"]),
+            "anomaly_type": "单日大幅跳变",
+            "severity": "warning",
+            "curve_or_pair": str(row["curve_key"]),
+            "tenor": str(row["tenor"]),
+            "detail": f"日变动 {diff_bp:+.1f} BP (前值 {float(row['_prev_y']):.4f}% → {float(row['yield_pct']):.4f}%)",
+        })
+
+    # 3. Cross-rating inversion among LGFV curves on same date & tenor
+    lgfv_sub = work[work["curve_key"].str.startswith("LGFV_")]
+    if not lgfv_sub.empty:
+        piv = lgfv_sub.pivot_table(index=["date", "tenor"], columns="curve_key", values="yield_pct", aggfunc="last")
+        pairs = [
+            ("LGFV_AAA", "LGFV_AA+", "AAA>AA+"),
+            ("LGFV_AA+", "LGFV_AA", "AA+>AA"),
+            ("LGFV_AA", "LGFV_AA(2)", "AA>AA(2)"),
+            ("LGFV_AA(2)", "LGFV_AA-", "AA(2)>AA-"),
+        ]
+        for hi_col, lo_col, pair_lbl in pairs:
+            if hi_col not in piv.columns or lo_col not in piv.columns:
+                continue
+            inv_bp = (piv[hi_col] - piv[lo_col]) * 100.0
+            bad_idx = inv_bp[inv_bp >= float(inversion_bp)].index
+            for dt_s, ten_s in bad_idx:
+                val_bp = float(inv_bp.loc[(dt_s, ten_s)])
+                items.append({
+                    "date": str(dt_s),
+                    "anomaly_type": "评级收益率倒挂",
+                    "severity": "info",
+                    "curve_or_pair": pair_lbl,
+                    "tenor": str(ten_s),
+                    "detail": f"{hi_col} 高于 {lo_col} {val_bp:.1f} BP",
+                })
+
+    items.sort(key=lambda x: (x["date"], x["anomaly_type"], x["curve_or_pair"]), reverse=True)
+    recent_items = [it for it in items if it["date"] >= cutoff_str]
+    has_severe = any(it["severity"] == "warning" for it in recent_items)
+    return {
+        "total_count": int(len(items)),
+        "recent_count": int(len(recent_items)),
+        "lookback_days": int(lookback_days),
+        "has_severe": has_severe,
+        "recent_items": recent_items[:50],
+    }

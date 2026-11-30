@@ -38,6 +38,10 @@ def evaluate_alerts(
     crowding_thr = float(alerts_cfg.get("crowding_percentile_threshold", 10.0))
     repricing_thr = float(alerts_cfg.get("repricing_20d_bp_threshold", 15.0))
     zscore_thr = float(alerts_cfg.get("repricing_20d_zscore_threshold", 2.0))
+    adaptive_z_thr = float(alerts_cfg.get("adaptive_zscore_threshold", zscore_thr))
+    adaptive_std_mult = float(alerts_cfg.get("adaptive_std_multiplier", 1.5))
+    adaptive_min_floor = float(alerts_cfg.get("adaptive_min_bp_floor", 6.0))
+    accel_streak_thr = int(alerts_cfg.get("accel_streak_days_threshold", 5))
     dr007_jump_thr = float(alerts_cfg.get("liquidity_dr007_20d_bp", 25.0))
     r007_spread_thr = float(alerts_cfg.get("liquidity_r007_dr007_bp", 30.0))
     sync_widen_thr = float(alerts_cfg.get("liquidity_sync_widening_20d_bp", 10.0))
@@ -83,7 +87,19 @@ def evaluate_alerts(
                     category="data",
                     code="CURVE_QUALITY_ISSUE",
                     title="数据质量提醒：部分序列存在滞后或缺失",
-                    detail=f"请前往“05 数据覆盖与质量台账”核查序列：{', '.join(bad_curves)}。",
+                    detail=f"请前往“08 数据覆盖与质量台账”核查序列：{', '.join(bad_curves)}。",
+                )
+            )
+
+        anomalies = status.get("yield_anomalies", {}) or {}
+        if int(anomalies.get("recent_count", 0)) > 0:
+            items.append(
+                AlertItem(
+                    level="warning" if anomalies.get("has_severe") else "info",
+                    category="data",
+                    code="DATA_ANOMALY",
+                    title=f"数据质量巡检：近 {anomalies.get('lookback_days', 120)} 日发现 {anomalies.get('recent_count')} 条收益率异常记录",
+                    detail="包含单日大幅跳变或评级收益率倒挂，请前往“08 数据覆盖与质量台账”核查明细。",
                 )
             )
 
@@ -172,24 +188,92 @@ def evaluate_alerts(
             )
         )
 
-    # 4. Credit alert: AA(2)-AAA 3Y 20D widening >= 15 BP (validated with 3Y Z-score)
-    if rs_latest is not None:
-        delta_20 = rs_latest.get("delta_20d_bp")
-        zscore = rs_latest.get("delta_20d_zscore")
-        if pd.notna(delta_20) and float(delta_20) >= repricing_thr:
-            z_note = f"（近3年变动 Z-score={float(zscore):+.2f}）" if pd.notna(zscore) else ""
-            is_extreme = pd.isna(zscore) or float(zscore) >= zscore_thr
-            items.append(
-                AlertItem(
-                    level="error" if is_extreme else "warning",
-                    category="credit",
-                    code="CREDIT_REPRICING",
-                    title=f"信用预警：{primary_pair} 3Y 近20日走阔 {float(delta_20):+.1f} BP",
-                    detail=(
-                        f"3年期等级利差 {primary_pair} 当前为 {float(rs_latest['value_bp']):.1f} BP，"
-                        f"近20个交易日走阔超过 {repricing_thr:.0f} BP 阈值{z_note}，提示下沉信用风险重定价。"
-                    ),
-                )
+    # 4. Adaptive credit repricing & acceleration alerts across 3Y rating/adjacent pairs
+    pair_specs: list[tuple[str, str]] = [
+        ("rating_spread", "AA(2)-AAA"),
+        ("rating_spread", "AA-AAA"),
+        ("rating_spread", "AA--AAA"),
+        ("rating_spread", "AA+-AAA"),
+        ("adjacent_rating_spread", "AA-AA+"),
+        ("adjacent_rating_spread", "AA(2)-AA"),
+    ]
+    repricing_hits: list[tuple[str, float, float, float | None, float]] = []
+    accel_hits: list[tuple[str, float, int]] = []
+
+    for mtype, p_label in pair_specs:
+        p_df = metrics_df[
+            (metrics_df["metric_type"] == mtype)
+            & (metrics_df["rating"] == p_label)
+            & (metrics_df["tenor"] == "3Y")
+        ].sort_values("date")
+        if p_df.empty:
+            continue
+        last_row = p_df.iloc[-1]
+        delta_20 = last_row.get("delta_20d_bp")
+        zscore = last_row.get("delta_20d_zscore")
+        valid_d20 = pd.to_numeric(p_df["delta_20d_bp"], errors="coerce").dropna().tail(756)
+
+        if len(valid_d20) >= 60:
+            hist_std = float(valid_d20.std(ddof=1))
+            eff_thr = max(adaptive_min_floor, adaptive_std_mult * hist_std)
+            triggered = (
+                pd.notna(delta_20)
+                and float(delta_20) >= eff_thr
+                and ((pd.notna(zscore) and float(zscore) >= adaptive_z_thr) or float(delta_20) >= repricing_thr)
             )
+        else:
+            eff_thr = repricing_thr
+            triggered = pd.notna(delta_20) and float(delta_20) >= eff_thr
+
+        if triggered:
+            repricing_hits.append((
+                p_label,
+                float(last_row["value_bp"]),
+                float(delta_20),
+                float(zscore) if pd.notna(zscore) else None,
+                eff_thr,
+            ))
+
+        a20 = last_row.get("accel_20d_bp")
+        streak = last_row.get("accel_pos_streak")
+        if pd.notna(a20) and float(a20) > 0.0 and pd.notna(streak) and int(streak) >= accel_streak_thr:
+            accel_hits.append((p_label, float(a20), int(streak)))
+
+    if repricing_hits:
+        # Prioritize primary_pair first if present
+        repricing_hits.sort(key=lambda x: (0 if x[0] == primary_pair else 1, -x[2]))
+        lead = repricing_hits[0]
+        z_note = f"（近3年变动 Z-score={lead[3]:+.2f}）" if lead[3] is not None else ""
+        is_extreme = lead[3] is None or lead[3] >= adaptive_z_thr
+        extra = ""
+        if len(repricing_hits) > 1:
+            others = "、".join(f"{x[0]}({x[2]:+.1f}BP/阈值{x[4]:.1f})" for x in repricing_hits[1:4])
+            extra = f"；联动异常对：{others}"
+        items.append(
+            AlertItem(
+                level="error" if is_extreme else "warning",
+                category="credit",
+                code="CREDIT_REPRICING",
+                title=f"信用预警：{lead[0]} 3Y 近20日走阔 {lead[2]:+.1f} BP",
+                detail=(
+                    f"3年期等级利差 {lead[0]} 当前为 {lead[1]:.1f} BP，"
+                    f"近20个交易日走阔超过自适应阈值 {lead[4]:.1f} BP{z_note}{extra}，提示下沉信用风险重定价。"
+                ),
+            )
+        )
+
+    if accel_hits:
+        accel_hits.sort(key=lambda x: (-x[2], -x[1]))
+        top_a = accel_hits[0]
+        all_desc = "、".join(f"{x[0]}(连续{x[2]}日/+Δ={x[1]:+.1f}BP)" for x in accel_hits[:4])
+        items.append(
+            AlertItem(
+                level="error" if top_a[2] >= accel_streak_thr * 2 else "warning",
+                category="credit",
+                code="CREDIT_ACCELERATION",
+                title=f"信用加速度预警：{top_a[0]} 等级利差连续 {top_a[2]} 日加速走阔",
+                detail=f"3年期等级利差 20日变化二阶加速度持续为正：{all_desc}，提示信用分层风险正在加速发散。",
+            )
+        )
 
     return items

@@ -18,7 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.calculator.alerts import evaluate_alerts
-from src.calculator.scenario import DEFAULT_MOD_DURATION_BY_TENOR
+from src.calculator.scenario import DEFAULT_MOD_DURATION_BY_TENOR, estimate_curve_rolldown_and_convexity
 from src.calculator.v2_bundle import build_v2_analytics_bundle
 from src.config import load_config, resolve_paths
 from src.fetcher.manager import YieldDataManager
@@ -147,6 +147,18 @@ def _build_ytm_presets(metrics_df: pd.DataFrame) -> dict[str, dict[str, dict[str
     return presets
 
 
+def _build_rolldown_presets(ytm_presets: dict[str, dict[str, dict[str, float]]]) -> dict[str, dict[str, dict[str, dict[str, float]]]]:
+    out: dict[str, dict[str, dict[str, dict[str, float]]]] = {}
+    for bench, rating_map in ytm_presets.items():
+        out[bench] = {}
+        for rating, tenor_map in rating_map.items():
+            out[bench][rating] = {}
+            for tenor in tenor_map:
+                dur = DEFAULT_MOD_DURATION_BY_TENOR.get(tenor, 2.75)
+                out[bench][rating][tenor] = estimate_curve_rolldown_and_convexity(tenor_map, tenor, dur)
+    return out
+
+
 def build_static_site(config_path: Path | None = None, docs_dir: Path | None = None) -> dict[str, Path]:
     """Generate sanitized JSON bundles and static assets under docs/."""
     cfg = load_config(config_path)
@@ -216,8 +228,10 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
     if rev_df is not None and not rev_df.empty:
         revisions_list = rev_df.sort_values("revised_at", ascending=False).head(200).to_dict(orient="records")
 
+    ytm_presets = _build_ytm_presets(metrics_df)
     bootstrap_payload = {
         "project_name": cfg.get("project_name", "中国城投债信用利差监控与定价研究系统"),
+        "calc_version": status.get("calc_version") or str(cfg.get("calc_version", "2.1.0")),
         "generated_at": status.get("updated_at"),
         "latest_trade_date": status.get("latest_trade_date") or str(metrics_df["date"].max()),
         "earliest_trade_date": status.get("earliest_trade_date") or str(metrics_df["date"].min()),
@@ -245,7 +259,10 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
         "repricing_threshold_bp": float(cfg.get("alerts", {}).get("repricing_20d_bp_threshold", 15.0)),
         "latest_r007": latest_r007,
         "latest_dr007": latest_dr007,
-        "ytm_presets": _build_ytm_presets(metrics_df),
+        "ytm_presets": ytm_presets,
+        "rolldown_presets": _build_rolldown_presets(ytm_presets),
+        "funding_percentiles": status.get("funding_percentiles", {}),
+        "yield_anomalies": status.get("yield_anomalies", {}),
         "ifind_cross_check": sanitized_xc,
         "alerts": alerts,
         "thermometer_rows": _build_thermometer_rows(metrics_df, ratings_order),
@@ -307,6 +324,30 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
             p_df = t_df[t_df["rating"] == pair]
             if not p_df.empty:
                 adj_out[tenor][pair] = _aligned_array(p_df, date_index, "value_bp", 2)
+
+    # Rating & adjacent acceleration monitor: [tenor][pair] -> {a20, latest_a20, streak, d20}
+    accel_out: dict[str, dict[str, dict[str, Any]]] = {}
+    rs_and_adj = metrics_df[metrics_df["metric_type"].isin(["rating_spread", "adjacent_rating_spread"])]
+    for tenor in ("1Y", "3Y", "5Y"):
+        t_df = rs_and_adj[rs_and_adj["tenor"] == tenor]
+        if t_df.empty:
+            continue
+        accel_out[tenor] = {}
+        for pair in ("AA(2)-AAA", "AA-AAA", "AA--AAA", "AA+-AAA", "AA-AA+", "AA(2)-AA"):
+            p_df = t_df[t_df["rating"] == pair].sort_values("date")
+            if p_df.empty:
+                continue
+            a_last = p_df["accel_20d_bp"].iloc[-1] if "accel_20d_bp" in p_df.columns else None
+            st_last = p_df["accel_pos_streak"].iloc[-1] if "accel_pos_streak" in p_df.columns else 0
+            d20_last = p_df["delta_20d_bp"].iloc[-1]
+            v_last = p_df["value_bp"].iloc[-1]
+            accel_out[tenor][pair] = {
+                "a20": _aligned_array(p_df, date_index, "accel_20d_bp", 2) if "accel_20d_bp" in p_df.columns else [None] * len(date_index),
+                "latest_v": round(float(v_last), 2) if pd.notna(v_last) else None,
+                "latest_d20": round(float(d20_last), 2) if pd.notna(d20_last) else None,
+                "latest_a20": round(float(a_last), 2) if a_last is not None and pd.notna(a_last) else None,
+                "streak": int(st_last) if st_last is not None and pd.notna(st_last) else 0,
+            }
 
     # Nominal term spreads: [term_pair][label]
     term_out: dict[str, dict[str, list[float | None]]] = {}
@@ -379,6 +420,7 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
         "credit_spread": credit_out,
         "rating_spread": rating_out,
         "adjacent_rating_spread": adj_out,
+        "rating_accel": accel_out,
         "term_spread": term_out,
         "credit_term_spread": cts_out,
         "funding": funding_out,

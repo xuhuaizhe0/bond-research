@@ -30,15 +30,17 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.calculator.alerts import evaluate_alerts
-from src.calculator.events import build_event_trajectories, compute_event_study_summary
+from src.calculator.events import build_event_trajectories, build_single_event_cross_rating, compute_event_study_summary
 from src.calculator.scenario import (
     DEFAULT_MOD_DURATION_BY_TENOR,
     ScenarioInput,
     build_scenario_matrix,
+    estimate_curve_rolldown_and_convexity,
     evaluate_return_scenario,
 )
 from src.calculator.spreads import (
     build_thermometer_table,
+    compute_funding_percentiles,
     pick_primary_rating_spread,
     resolve_pct_column,
 )
@@ -278,8 +280,17 @@ def create_app(config_path: Path | None = None) -> Starlette:
                 latest_r007 = round(float(r7["rate_pct"].iloc[-1]), 4)
 
         xc = status.get("ifind_cross_check", {})
+        primary_bench = cfg.get("benchmarks", {}).get("primary", "CDB")
+        ytm_presets = _build_ytm_presets(metrics_df, benchmark=primary_bench)
+        rolldown_presets: dict[str, dict[str, dict[str, float]]] = {}
+        for r_k, t_map in ytm_presets.items():
+            rolldown_presets[r_k] = {
+                t_k: estimate_curve_rolldown_and_convexity(t_map, t_k, DEFAULT_MOD_DURATION_BY_TENOR.get(t_k, 2.75))
+                for t_k in t_map
+            }
         payload = {
             "project_name": cfg.get("project_name", "中国城投债信用利差监控与定价研究系统"),
+            "calc_version": status.get("calc_version") or str(cfg.get("calc_version", "2.1.0")),
             "target_ratings": list(cfg.get("target_ratings", ["AAA", "AA+", "AA", "AA(2)", "AA-"])),
             "display_tenors": list(cfg.get("display_tenors", ["1Y", "3Y", "5Y"])),
             "extra_tenors": ["1Y", "2Y", "3Y", "5Y", "7Y", "10Y"],
@@ -294,7 +305,10 @@ def create_app(config_path: Path | None = None) -> Starlette:
             "historical_events": cfg.get("historical_events", []),
             "default_durations": DEFAULT_MOD_DURATION_BY_TENOR,
             "latest_r007": latest_r007,
-            "ytm_presets": _build_ytm_presets(metrics_df, benchmark=cfg.get("benchmarks", {}).get("primary", "CDB")),
+            "ytm_presets": ytm_presets,
+            "rolldown_presets": rolldown_presets,
+            "funding_percentiles": status.get("funding_percentiles") or compute_funding_percentiles(funding_df),
+            "yield_anomalies": status.get("yield_anomalies", {}),
             "latest_trade_date": status.get("latest_trade_date"),
             "earliest_trade_date": status.get("earliest_trade_date"),
             "active_sources": status.get("active_sources", []),
@@ -458,8 +472,36 @@ def create_app(config_path: Path | None = None) -> Starlette:
         fig_adj = plot_adjacent_rating_spreads(metrics_df, tenor=tenor, timeframe=timeframe)
         fig_fund = plot_funding_and_carry(funding_df, metrics_df, tenor=tenor, timeframe=timeframe, ratings_order=ratings_order)
 
+        accel_rows: list[dict[str, Any]] = []
+        accel_series: dict[str, dict[str, list[Any]]] = {}
+        for p_lbl in ("AA(2)-AAA", "AA-AAA", "AA--AAA", "AA+-AAA", "AA-AA+", "AA(2)-AA"):
+            p_df = metrics_df[
+                (metrics_df["metric_type"].isin(["rating_spread", "adjacent_rating_spread"]))
+                & (metrics_df["rating"] == p_lbl)
+                & (metrics_df["tenor"] == tenor)
+            ].sort_values("date")
+            if p_df.empty:
+                continue
+            lr = p_df.iloc[-1]
+            accel_rows.append({
+                "pair": p_lbl,
+                "value_bp": round(float(lr["value_bp"]), 2) if pd.notna(lr["value_bp"]) else None,
+                "delta_20d_bp": round(float(lr["delta_20d_bp"]), 2) if pd.notna(lr["delta_20d_bp"]) else None,
+                "accel_20d_bp": round(float(lr["accel_20d_bp"]), 2) if "accel_20d_bp" in lr and pd.notna(lr["accel_20d_bp"]) else None,
+                "accel_pos_streak": int(lr["accel_pos_streak"]) if "accel_pos_streak" in lr and pd.notna(lr["accel_pos_streak"]) else 0,
+            })
+            sub_tf = p_df.tail(252 if timeframe == "近1年" else (120 if timeframe == "近6个月" else 756))
+            if "accel_20d_bp" in sub_tf.columns:
+                accel_series[p_lbl] = {
+                    "dates": sub_tf["date"].tolist(),
+                    "a20": [round(float(v), 2) if pd.notna(v) else None for v in sub_tf["accel_20d_bp"]],
+                }
+
         return _json_response({
             "summary": summary,
+            "funding_percentiles": compute_funding_percentiles(funding_df),
+            "accel_rows": accel_rows,
+            "accel_series": accel_series,
             "cts_fig": _fig_to_dict(fig_cts),
             "term_fig": _fig_to_dict(fig_term),
             "rating_fig": _fig_to_dict(fig_rs),
@@ -481,6 +523,10 @@ def create_app(config_path: Path | None = None) -> Starlette:
                 spread_shift_bp=float(body.get("spread_shift_bp", 30.0)),
                 leverage_ratio=float(body.get("leverage_ratio", 1.0)),
                 funding_rate_pct=float(body.get("funding_rate_pct", 1.45)),
+                convexity=float(body.get("convexity", 0.0)),
+                rolldown_annual_bp=float(body.get("rolldown_annual_bp", 0.0)),
+                trading_cost_bp=float(body.get("trading_cost_bp", 0.0)),
+                credit_loss_annual_bp=float(body.get("credit_loss_annual_bp", 0.0)),
             )
             use_levered = bool(body.get("use_levered_matrix", False))
             res = evaluate_return_scenario(inp)
@@ -492,8 +538,11 @@ def create_app(config_path: Path | None = None) -> Starlette:
         return _json_response({
             "result": {
                 "static_carry_pct": res.static_carry_pct,
+                "rolldown_pnl_pct": res.rolldown_pnl_pct,
                 "bench_rate_pnl_pct": res.bench_rate_pnl_pct,
                 "spread_pnl_pct": res.spread_pnl_pct,
+                "convexity_pnl_pct": res.convexity_pnl_pct,
+                "cost_and_credit_pct": res.cost_and_credit_pct,
                 "unlevered_total_return_pct": res.unlevered_total_return_pct,
                 "levered_total_return_pct": res.levered_total_return_pct,
                 "funding_cost_pct": res.funding_cost_pct,
@@ -532,6 +581,15 @@ def create_app(config_path: Path | None = None) -> Starlette:
         fig_traj = plot_event_trajectories(traj_df, metric_label=f"{rating} ({tenor})")
         delta_cols = [c for c in summary_df.columns if "变动" in c or "最大走阔" in c] if not summary_df.empty else []
 
+        single_id = q.get("event_id", "2026_high_grade_rebound")
+        target_ev = next((e for e in events if e.get("id") == single_id), events[-1] if events else {})
+        cross_rating = build_single_event_cross_rating(
+            metrics_df,
+            target_ev,
+            benchmark=q.get("benchmark", "CDB"),
+            tenor=q.get("cross_tenor", "3Y"),
+        )
+
         return _json_response({
             "summary": {
                 "columns": list(summary_df.columns) if not summary_df.empty else [],
@@ -539,6 +597,7 @@ def create_app(config_path: Path | None = None) -> Starlette:
                 "rows": _df_records(summary_df),
             },
             "trajectory_fig": _fig_to_dict(fig_traj),
+            "cross_rating": cross_rating,
         })
 
     async def api_quality(request: Request) -> Response:
@@ -548,6 +607,7 @@ def create_app(config_path: Path | None = None) -> Starlette:
             rev_records = _df_records(rev_df.sort_values("revised_at", ascending=False).head(200))
 
         return _json_response({
+            "calc_version": status.get("calc_version") or str(store._config.get("calc_version", "2.1.0")),
             "latest_trade_date": status.get("latest_trade_date"),
             "earliest_trade_date": status.get("earliest_trade_date"),
             "updated_at": status.get("updated_at"),
@@ -562,6 +622,7 @@ def create_app(config_path: Path | None = None) -> Starlette:
             "adapter_errors": status.get("adapter_errors", {}),
             "curve_quality_report": status.get("curve_quality_report", []),
             "v2_coverage": status.get("v2_coverage", {}),
+            "yield_anomalies": status.get("yield_anomalies", {}),
             "revisions": rev_records,
         })
 

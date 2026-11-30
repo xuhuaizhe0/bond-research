@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>中国城投债定价与信用利差研究系统 (V2.0-A)</title>
+  <title>中国城投债定价与信用利差研究系统 (V2.1)</title>
   <link rel="stylesheet" href="/static/styles.css" />
   <script src="/assets/plotly.min.js"></script>
 </head>
@@ -12,7 +12,7 @@
     <!-- 左侧研究导航栏 -->
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-tag">FIXED INCOME RESEARCH · V2.0-A</div>
+        <div class="brand-tag">FIXED INCOME RESEARCH · V2.1</div>
         <div class="brand-title">中国城投债<br />定价与利差研究台</div>
       </div>
 
@@ -212,10 +212,22 @@
           <div class="card">
             <div class="card-head">
               <div>
+                <h2>等级利差二阶加速度与连续走阔监控（Accel = Δ20D(t) - Δ20D(t-20)）</h2>
+                <p class="card-sub">捕捉信用下沉从缓步走阔转向加速重定价的拐点；连续正加速度日数越多，说明信用分层发散动能越强。</p>
+              </div>
+            </div>
+            <div class="table-wrap" id="ratingAccelTableWrap"></div>
+            <div class="chart-box chart-sm mt-12" id="chartRatingAccel"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
                 <h2>银行间资金面（DR007 / R007）与杠杆息差</h2>
                 <p class="card-sub" id="fundSubInfo">同步监控存款类/非银机构资金分层（R007-DR007）与各评级城投套息空间。</p>
               </div>
             </div>
+            <div class="kpi-grid kpi-grid-3 mb-12" id="fundingKpis"></div>
             <div class="chart-box" id="chartFundingCarry"></div>
           </div>
         </section>
@@ -294,13 +306,34 @@
                   <input type="checkbox" id="scUseLeveredMatrix" />
                   <span>热力图按杠杆后收益展示</span>
                 </label>
+                <label class="checkbox-pill mt-8">
+                  <input type="checkbox" id="scEnableSecondOrder" checked />
+                  <span>启用二阶收益修正 (骑乘+凸性+成本)</span>
+                </label>
+                <div id="scSecondOrderFields">
+                  <div class="field-row mt-8">
+                    <label>年化骑乘收益 Rolldown (BP/年)</label>
+                    <input type="number" id="scRolldown" value="0" step="1" min="-100" max="200" />
+                  </div>
+                  <div class="field-row">
+                    <label>组合凸性 Convexity</label>
+                    <input type="number" id="scConvexity" value="10.31" step="0.5" min="0" max="200" />
+                  </div>
+                  <div class="field-row">
+                    <label>单次交易费用 / 年化信用损失 (BP)</label>
+                    <div style="display:flex;gap:8px;">
+                      <input type="number" id="scTradeCost" value="2" step="1" min="0" max="50" title="单次交易费用(BP)" />
+                      <input type="number" id="scCreditLoss" value="0" step="1" min="0" max="200" title="年化预期信用损失(BP)" />
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div class="scenario-outputs">
                 <div class="kpi-grid kpi-grid-5" id="scenarioKpis"></div>
                 <div class="note-banner hidden" id="scenarioLevBanner"></div>
                 <div class="chart-box" id="chartScenarioHeatmap"></div>
-                <p class="footnote">口径说明：采用收益率乘持有期及修正久期一阶近似（未计入凸性、骑乘效应、交易费用与违约信用损失），用于量化估值波动安全垫与盈亏平衡利差空间。</p>
+                <p class="footnote">口径说明：支持基础一阶久期近似与二阶完整拆解（含收益率曲线骑乘收益、凸性项 ½×C×(Δy)²、交易费用及预期信用损失扣减），关闭开关即可切回纯一阶近似对照。</p>
               </div>
             </div>
           </div>
@@ -360,8 +393,8 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h2>六大历史信用与政策事件复盘（T-20 至 T+120 交易日）</h2>
-                <p class="card-sub">统计 2016 债灾、2018 资管新规、2020 永煤、2022 理财赎回、2023 一揽子化债及 2024 债务置换前后的利差走阔幅度与修复耗时。</p>
+                <h2>八大历史信用与政策事件复盘（T-20 至 T+120 交易日）</h2>
+                <p class="card-sub">覆盖 2016 债灾、2018 资管新规、2020 永煤、2022 理财赎回、2023 化债、2024 债务置换及 2026Q4 信用债调整 / 11-18 高等级修复。</p>
               </div>
               <div class="inline-controls">
                 <label class="inline-label">指标类型
@@ -390,6 +423,29 @@
               </div>
             </div>
             <div class="chart-box" id="chartEventTraj"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>单事件跨评级分层对照（T-20 至 T+40 交易日）</h2>
+                <p class="card-sub">同屏对比 AAA / AA+ / AA / AA(2) 信用利差与 AA+-AAA / AA-AA+ 等级利差走势，识别高等级修复与低等级走阔分化。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">观察事件
+                  <select id="evSingleEvent"></select>
+                </label>
+                <label class="inline-label">观察期限
+                  <select id="evCrossTenor">
+                    <option value="1Y">1Y</option>
+                    <option value="3Y" selected>3Y</option>
+                    <option value="5Y">5Y</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="table-wrap" id="eventCrossTableWrap"></div>
+            <div class="chart-box chart-sm mt-12" id="chartEventCrossRating"></div>
           </div>
         </section>
 
@@ -443,23 +499,11 @@
             <div class="card-head">
               <div>
                 <h2>31 省城投债区域信用利差、超额利差与离散度监控</h2>
-                <p class="card-sub">严格遵循“无真实数据不造假”原则：支持标准化 31 省简称归一、区域超额利差（省份 - 全国）及跨省标准差 / 四分位距离散度测算。</p>
+                <p class="card-sub">接入同花顺 iFinD 31 省市级城投超额利差日频序列（2015至今，支持余额平均/中位数/算术平均），并兼容手工导入风控文件。</p>
               </div>
               <div class="inline-controls">
-                <label class="inline-label">评级
-                  <select id="rgRating">
-                    <option value="AAA">AAA</option>
-                    <option value="AA+" selected>AA+</option>
-                    <option value="AA">AA</option>
-                    <option value="AA(2)">AA(2)</option>
-                  </select>
-                </label>
-                <label class="inline-label">期限
-                  <select id="rgTenor">
-                    <option value="1Y">1Y</option>
-                    <option value="3Y" selected>3Y</option>
-                    <option value="5Y">5Y</option>
-                  </select>
+                <label class="inline-label">统计口径
+                  <select id="rgCombo"></select>
                 </label>
                 <button type="button" class="btn btn-outline" id="btnDownloadRegionalTemplate">下载导入模板 CSV</button>
               </div>
@@ -500,6 +544,16 @@
               </div>
             </div>
             <div class="table-wrap" id="revisionTableWrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>收益率曲线异常巡检明细（近 120 日）</h2>
+                <p class="card-sub" id="anomalySummaryInfo">自动巡检非正收益率、单日大幅跳变（≥50 BP）与同期限跨评级收益率倒挂（≥10 BP）。</p>
+              </div>
+            </div>
+            <div class="table-wrap" id="anomalyTableWrap"></div>
           </div>
         </section>
       </main>

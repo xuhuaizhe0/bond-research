@@ -16,13 +16,15 @@ const STATE = {
   evMetricType: "credit_spread",
   evRating: "AA(2)",
   evTenor: "3Y",
+  evSingleEvent: "2026_high_grade_rebound",
+  evCrossTenor: "3Y",
   btPair: "ALL",
   btRating: "AA(2)",
   btHorizon: "6M",
   mcIndicator: "TSF_STOCK_YOY",
   mcRating: "AA(2)",
-  rgRating: "AA+",
-  rgTenor: "3Y",
+  rgCombo: "",
+  rgProvinces: ["陕西", "云南", "天津", "山东", "河南", "贵州", "江苏", "浙江", "全国"],
   boot: null,
   v2: null,
   loadedPages: new Set(),
@@ -285,10 +287,67 @@ async function loadStructure() {
   renderPlot("chartRatingSpread", data.rating_fig);
   renderPlot("chartAdjacentSpread", data.adjacent_fig);
   renderPlot("chartFundingCarry", data.funding_fig);
+
+  const aWrap = document.getElementById("ratingAccelTableWrap");
+  const aRows = data.accel_rows || [];
+  if (aWrap) {
+    aWrap.innerHTML = aRows.length === 0
+      ? `<p class="card-sub">暂无加速度序列。</p>`
+      : `<table class="fin-table">
+          <thead><tr><th>等级组合 (${esc(STATE.tenor)})</th><th class="num-col">当前利差(BP)</th><th class="num-col">20日变动(BP)</th><th class="num-col">20日二阶加速度(BP)</th><th class="num-col">连续加速日数</th><th>动能研判</th></tr></thead>
+          <tbody>${aRows.map((info) => {
+            const a20 = info.accel_20d_bp;
+            const st = info.accel_pos_streak ?? 0;
+            const badge = st >= 5 && (a20 ?? 0) > 0
+              ? `<span class="status-pill status-bad">持续加速走阔</span>`
+              : (a20 ?? 0) > 0
+              ? `<span class="status-pill status-warn">边际走阔</span>`
+              : `<span class="status-pill status-ok">动能趋缓/收敛</span>`;
+            return `<tr><td><strong>${esc(info.pair)}</strong></td><td class="num-col">${fmtNum(info.value_bp, 2)}</td><td class="num-col">${fmtNum(info.delta_20d_bp, 2, true)}</td><td class="num-col">${fmtNum(a20, 2, true)}</td><td class="num-col">${st} 日</td><td>${badge}</td></tr>`;
+          }).join("")}</tbody>
+        </table>`;
+  }
+  const aSeries = data.accel_series || {};
+  const aColors = { "AA(2)-AAA": "#d97706", "AA-AAA": "#0d9488", "AA--AAA": "#dc2626", "AA+-AAA": "#0284c7", "AA-AA+": "#7c3aed", "AA(2)-AA": "#475569" };
+  const aTraces = Object.keys(aSeries).slice(0, 4).map((p) => ({
+    type: "scatter",
+    mode: "lines",
+    name: `${p} 加速度`,
+    x: aSeries[p].dates || [],
+    y: aSeries[p].a20 || [],
+    line: { color: aColors[p] || "#1d4ed8", width: 1.9 },
+  }));
+  plotLineOrDual("chartRatingAccel", aTraces, {
+    title: { text: `等级利差 20日加速度序列（${STATE.tenor}，>0 表示走阔加速）`, font: { size: 14 } },
+    height: 300,
+    yaxis: { title: "二阶加速度 (BP)" },
+    legend: { orientation: "h", yanchor: "top", y: -0.24, xanchor: "center", x: 0.5 },
+    margin: { l: 55, r: 25, t: 48, b: 80 },
+    shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: 0, y1: 0, line: { color: "#94a3b8", width: 1, dash: "dot" } }],
+  });
+
+  const fkWrap = document.getElementById("fundingKpis");
+  const fpMap = data.funding_percentiles || {};
+  if (fkWrap) {
+    fkWrap.innerHTML = ["DR007", "R007", "R007-DR007"].map((k) => {
+      const it = fpMap[k] || {};
+      const lbl = k === "R007-DR007" ? "非银分层 (R007-DR007)" : `${k} 资金利率`;
+      return `<div class="kpi-card">
+        <div class="kpi-label">${esc(lbl)}</div>
+        <div class="kpi-value num">${it.latest_value !== undefined ? fmtNum(it.latest_value, it.unit === "%" ? 4 : 2, false, it.unit === "%" ? "%" : " BP") : "-"}</div>
+        <div class="kpi-sub">近1年分位 ${fmtNum(it.pct_1y, 1, false, "%")} · 近3年分位 ${fmtNum(it.pct_3y, 1, false, "%")} · 20D ${fmtNum(it.delta_20d_bp, 1, true, "BP")}</div>
+      </div>`;
+    }).join("");
+  }
+
   STATE.loadedPages.add("structure");
 }
 
 async function runScenario() {
+  const enableSecond = document.getElementById("scEnableSecondOrder")?.checked ?? false;
+  const secondWrap = document.getElementById("scSecondOrderFields");
+  if (secondWrap) secondWrap.style.opacity = enableSecond ? "1" : "0.45";
+
   const payload = {
     ytm_pct: Number(document.getElementById("scYtm").value),
     mod_duration: Number(document.getElementById("scDuration").value),
@@ -298,6 +357,10 @@ async function runScenario() {
     leverage_ratio: Number(document.getElementById("scLeverage").value),
     funding_rate_pct: Number(document.getElementById("scFundingRate").value),
     use_levered_matrix: document.getElementById("scUseLeveredMatrix").checked,
+    rolldown_annual_bp: enableSecond ? Number(document.getElementById("scRolldown")?.value || 0) : 0,
+    convexity: enableSecond ? Number(document.getElementById("scConvexity")?.value || 0) : 0,
+    trading_cost_bp: enableSecond ? Number(document.getElementById("scTradeCost")?.value || 0) : 0,
+    credit_loss_annual_bp: enableSecond ? Number(document.getElementById("scCreditLoss")?.value || 0) : 0,
   };
   const data = await apiPost("/api/scenario", payload);
   const r = data.result;
@@ -307,22 +370,22 @@ async function runScenario() {
     <div class="kpi-card highlight">
       <div class="kpi-label">预计持有期收益(无杠杆)</div>
       <div class="kpi-value num ${retCls}">${fmtNum(r.unlevered_total_return_pct, 2, true, "%")}</div>
-      <div class="kpi-sub">持有 ${STATE.scHorizon} 个月</div>
+      <div class="kpi-sub">持有 ${STATE.scHorizon} 个月 · ${enableSecond ? "二阶完整版" : "一阶近似"}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">静态票息收益</div>
-      <div class="kpi-value num">${fmtNum(r.static_carry_pct, 2, true, "%")}</div>
-      <div class="kpi-sub">YTM × T</div>
+      <div class="kpi-label">静态票息 + 骑乘</div>
+      <div class="kpi-value num">${fmtNum((r.static_carry_pct || 0) + (r.rolldown_pnl_pct || 0), 2, true, "%")}</div>
+      <div class="kpi-sub">票息 ${fmtNum(r.static_carry_pct, 2, true, "%")} · 骑乘 ${fmtNum(r.rolldown_pnl_pct, 2, true, "%")}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">基准利率久期贡献</div>
-      <div class="kpi-value num">${fmtNum(r.bench_rate_pnl_pct, 2, true, "%")}</div>
-      <div class="kpi-sub">-D × Δ基准</div>
+      <div class="kpi-label">利率 + 利差久期贡献</div>
+      <div class="kpi-value num">${fmtNum((r.bench_rate_pnl_pct || 0) + (r.spread_pnl_pct || 0), 2, true, "%")}</div>
+      <div class="kpi-sub">利率 ${fmtNum(r.bench_rate_pnl_pct, 2, true, "%")} · 利差 ${fmtNum(r.spread_pnl_pct, 2, true, "%")}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">信用利差久期贡献</div>
-      <div class="kpi-value num">${fmtNum(r.spread_pnl_pct, 2, true, "%")}</div>
-      <div class="kpi-sub">-D × Δ利差</div>
+      <div class="kpi-label">凸性修正 / 成本扣减</div>
+      <div class="kpi-value num">${fmtNum((r.convexity_pnl_pct || 0) + (r.cost_and_credit_pct || 0), 2, true, "%")}</div>
+      <div class="kpi-sub">凸性 ${fmtNum(r.convexity_pnl_pct, 2, true, "%")} · 成本 ${fmtNum(r.cost_and_credit_pct, 2, true, "%")}</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">盈亏平衡利差走阔</div>
@@ -374,6 +437,8 @@ async function loadEvents() {
     benchmark: STATE.evMetricType === "rating_spread" ? "AAA" : STATE.benchmark,
     rating: STATE.evRating,
     tenor: STATE.evTenor,
+    event_id: STATE.evSingleEvent,
+    cross_tenor: STATE.evCrossTenor,
   });
   const data = await apiGet(`/api/events?${params.toString()}`);
 
@@ -410,7 +475,49 @@ async function loadEvents() {
   }
 
   renderPlot("chartEventTraj", data.trajectory_fig);
+  renderWebCrossRating(data.cross_rating || {});
   STATE.loadedPages.add("events");
+}
+
+function renderWebCrossRating(cr) {
+  const tWrap = document.getElementById("eventCrossTableWrap");
+  if (!tWrap) return;
+  if (!cr || !cr.has_data) {
+    tWrap.innerHTML = `<p class="card-sub">当前事件尚无可用跨评级数据。</p>`;
+    return;
+  }
+  const rows = cr.summary_rows || [];
+  tWrap.innerHTML = `<table class="fin-table">
+    <thead><tr><th>评级/利差序列 (${esc(cr.tenor)})</th><th>基准日(T0)</th><th class="num-col">T0水平(BP)</th><th class="num-col">T+5(BP)</th><th class="num-col">T+10(BP)</th><th class="num-col">T+20(BP)</th><th class="num-col">T+40(BP)</th><th class="num-col">至最新变动(BP)</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr>
+      <td><strong>${esc(r.series_label)}</strong></td>
+      <td class="num-col">${esc(r.t0_date)}</td>
+      <td class="num-col">${fmtNum(r.t0_bp, 2)}</td>
+      <td class="num-col">${fmtNum(r.d_5d_bp, 2, true)}</td>
+      <td class="num-col">${fmtNum(r.d_10d_bp, 2, true)}</td>
+      <td class="num-col">${fmtNum(r.d_20d_bp, 2, true)}</td>
+      <td class="num-col">${fmtNum(r.d_40d_bp, 2, true)}</td>
+      <td class="num-col">${fmtNum(r.d_latest_bp, 2, true)}</td>
+    </tr>`).join("")}</tbody>
+  </table>`;
+  const trajs = cr.trajectories || {};
+  const colors = ["#1d4ed8", "#0284c7", "#0d9488", "#d97706", "#64748b", "#7c3aed", "#dc2626"];
+  const traces = Object.keys(trajs).map((lbl, idx) => ({
+    type: "scatter",
+    mode: "lines",
+    name: lbl,
+    x: trajs[lbl].map((pt) => pt.day_offset),
+    y: trajs[lbl].map((pt) => pt.delta_from_t0_bp),
+    line: { color: colors[idx % colors.length], width: 2.0 },
+  }));
+  plotLineOrDual("chartEventCrossRating", traces, {
+    title: { text: `${cr.event?.name || ""} · 各评级利差相对 T0 变化 (${cr.tenor})`, font: { size: 14 } },
+    height: 330,
+    xaxis: { title: "相对事件日 T0 交易日数" },
+    yaxis: { title: "较 T0 变动 (BP)" },
+    legend: { orientation: "h", yanchor: "top", y: -0.24, xanchor: "center", x: 0.5 },
+    margin: { l: 55, r: 25, t: 48, b: 84 },
+  });
 }
 
 async function loadQuality() {
@@ -422,7 +529,7 @@ async function loadQuality() {
     <div class="kpi-card">
       <div class="kpi-label">数据覆盖区间</div>
       <div class="kpi-value num" style="font-size:16px">${esc(data.earliest_trade_date || "-")} ~ ${esc(data.latest_trade_date || "-")}</div>
-      <div class="kpi-sub">最近更新：${esc(data.updated_at || "-")}</div>
+      <div class="kpi-sub">最近更新：${esc(data.updated_at || "-")} · 口径 v${esc(data.calc_version || "2.1.0")}</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">收益率 / 资金面记录</div>
@@ -497,6 +604,19 @@ async function loadQuality() {
   }
   STATE.loadedPages.add("quality");
   renderV2QualityTable(data.v2_coverage || {});
+  const anom = data.yield_anomalies || {};
+  const aWrap = document.getElementById("anomalyTableWrap");
+  const aInfo = document.getElementById("anomalySummaryInfo");
+  if (aInfo) aInfo.textContent = `近 ${anom.lookback_days ?? 120} 日检出 ${anom.recent_count ?? 0} 条异常（全历史累计 ${anom.total_count ?? 0} 条）。`;
+  if (aWrap) {
+    const items = anom.recent_items || [];
+    aWrap.innerHTML = items.length === 0
+      ? `<p class="card-sub">近 ${anom.lookback_days ?? 120} 日未检出异常收益率记录。</p>`
+      : `<table class="fin-table"><thead><tr><th>日期</th><th>异常类型</th><th>曲线/评级对</th><th>期限</th><th>详情说明</th><th>等级</th></tr></thead><tbody>${items.slice(0, 30).map((it) => {
+          const cls = it.severity === "warning" ? "status-bad" : "status-warn";
+          return `<tr><td class="num-col">${esc(it.date)}</td><td>${esc(it.anomaly_type)}</td><td><strong>${esc(it.curve_or_pair)}</strong></td><td>${esc(it.tenor)}</td><td>${esc(it.detail)}</td><td><span class="status-pill ${cls}">${esc(it.severity === "warning" ? "警告" : "提示")}</span></td></tr>`;
+        }).join("")}</tbody></table>`;
+  }
 }
 
 function getTimeframeStartIdx(dates, timeframe) {
@@ -817,14 +937,22 @@ function renderRegional() {
   if (!v2 || !v2.regional) return;
   const reg = v2.regional;
   const wrap = document.getElementById("regionalBody");
-  const data = reg.combos?.[`${STATE.rgRating}_${STATE.rgTenor}`];
+  const comboSel = document.getElementById("rgCombo");
+  const opts = reg.combo_options || [];
+  if (comboSel && opts.length > 0 && comboSel.options.length !== opts.length) {
+    comboSel.innerHTML = opts.map((o) => `<option value="${esc(o.key)}">${esc(o.label)}</option>`).join("");
+  }
+  const activeKey = STATE.rgCombo && reg.combos?.[STATE.rgCombo] ? STATE.rgCombo : (reg.default_combo || opts[0]?.key || "");
+  if (comboSel && activeKey) comboSel.value = activeKey;
+  STATE.rgCombo = activeKey;
 
+  const data = reg.combos?.[activeKey];
   if (!reg.has_data || !data || !data.has_data) {
     const chips = (reg.provinces_31 || []).map((p) => `<span class="prov-chip">${esc(p)}</span>`).join("");
     wrap.innerHTML = `
       <div class="empty-guide">
-        <h3>当前尚未检测到已导入的 31 省区域信用利差文件</h3>
-        <p class="card-sub">本模块严格禁止使用模拟数据填充空白。请将 Wind / 企业预警通导出的省级利差 CSV/XLSX 放入 <code>${esc(reg.import_hint || "data/manual_import/regional/")}</code> 后点击“立即增量更新”。</p>
+        <h3>当前尚未检测到区域信用利差序列</h3>
+        <p class="card-sub">本模块严格禁止使用模拟数据填充空白。请使用 iFinD 区域更新或将省级利差 CSV/XLSX 放入 <code>${esc(reg.import_hint || "data/manual_import/regional/")}</code> 后点击“立即增量更新”。</p>
         <div class="kpi-label">已内置标准化的 31 个省级行政区名称：</div>
         <div class="chip-grid" id="regionalProvinceChips">${chips}</div>
       </div>
@@ -835,26 +963,102 @@ function renderRegional() {
   const s = data.summary || {};
   const rows = data.rows || [];
   const disp = data.dispersion_series || [];
+  const hist = data.history || { dates: [], series: {} };
+  const activeLabel = (opts.find((o) => o.key === activeKey) || {}).label || activeKey;
+
   wrap.innerHTML = `
     <div class="kpi-grid kpi-grid-4">
       <div class="kpi-card highlight"><div class="kpi-label">最新日期 / 覆盖省份</div><div class="kpi-value num">${s.provinces_covered ?? 0} / 31 省</div><div class="kpi-sub">日期：${esc(data.latest_date || "-")}</div></div>
-      <div class="kpi-card"><div class="kpi-label">省份中位利差 / 全国基准</div><div class="kpi-value num">${fmtNum(s.median_spread_bp, 1)} BP</div><div class="kpi-sub">全国：${fmtNum(data.national_spread_bp, 1)} BP</div></div>
+      <div class="kpi-card"><div class="kpi-label">省份中位利差 / 全国基准</div><div class="kpi-value num">${fmtNum(s.median_spread_bp, 2)} BP</div><div class="kpi-sub">全国 (${esc(data.tenor)})：${fmtNum(data.national_spread_bp, 2)} BP</div></div>
       <div class="kpi-card"><div class="kpi-label">横截面标准差 (Std)</div><div class="kpi-value num">${fmtNum(s.std_bp, 2)} BP</div><div class="kpi-sub">省际分化程度</div></div>
-      <div class="kpi-card"><div class="kpi-label">四分位距 (P75 - P25)</div><div class="kpi-value num">${fmtNum(s.iqr_bp, 2)} BP</div><div class="kpi-sub">中段分化带宽</div></div>
+      <div class="kpi-card"><div class="kpi-label">四分位距 IQR / 极差</div><div class="kpi-value num">${fmtNum(s.iqr_bp, 2)} BP</div><div class="kpi-sub">极差 Max-Min：${fmtNum(s.max_min_bp, 2)} BP</div></div>
     </div>
     <div class="chart-box mt-12" id="chartRegionalBar"></div>
+    <div class="mt-12">
+      <div class="kpi-label">多省份历史走势对比（点击下方省份标签叠加或取消对比，同步顶部“时间范围”）：</div>
+      <div class="chip-grid" id="regProvToggleBar"></div>
+    </div>
+    <div class="chart-box mt-12" id="chartRegionalHistory"></div>
     <div class="chart-box chart-sm" id="chartRegionalDisp"></div>
+    <div class="table-wrap mt-12">
+      <table class="fin-table">
+        <thead><tr><th>省份</th><th class="num-col">利差(BP)</th><th class="num-col">较全国差值(BP)</th><th class="num-col">近1周变动(BP)</th><th class="num-col">近1月变动(BP)</th><th class="num-col">2015至今分位(%)</th></tr></thead>
+        <tbody>${rows.map((r) => `<tr>
+          <td><strong>${esc(r.province)}</strong></td>
+          <td class="num-col">${fmtNum(r.spread_bp, 2)}</td>
+          <td class="num-col">${fmtNum(r.excess_spread_bp, 2, true)}</td>
+          <td class="num-col">${fmtNum(r.chg_5d_bp, 2, true)}</td>
+          <td class="num-col">${fmtNum(r.chg_1m_bp, 2, true)}</td>
+          <td class="num-col">${fmtNum(r.hist_pct, 1)}</td>
+        </tr>`).join("")}</tbody>
+      </table>
+    </div>
   `;
+
   const ascRows = [...rows].reverse();
+  const med = s.median_spread_bp ?? 0;
   plotLineOrDual("chartRegionalBar", [
-    { y: ascRows.map((r) => r.province), x: ascRows.map((r) => r.spread_bp), name: "区域利差(BP)", type: "bar", orientation: "h", marker: { color: "#1d4ed8" } },
-  ], { title: `${data.latest_date} · ${STATE.rgRating} ${STATE.rgTenor} 各省利差排名 (BP)`, height: Math.max(360, ascRows.length * 24 + 120), margin: { l: 75, r: 30, t: 48, b: 60 } });
-  if (disp.length > 0) {
-    plotLineOrDual("chartRegionalDisp", [
-      { x: disp.map((d) => d.date), y: disp.map((d) => d.std_bp), name: "跨省标准差 (BP)", type: "scatter", mode: "lines+markers", line: { color: "#dc2626", width: 2 } },
-      { x: disp.map((d) => d.date), y: disp.map((d) => d.iqr_bp), name: "四分位距 IQR (BP)", type: "scatter", mode: "lines+markers", line: { color: "#d97706", width: 2 } },
-    ], { title: "区域利差离散度走势", height: 290, margin: { l: 55, r: 30, t: 46, b: 78 }, legend: { orientation: "h", x: 0.5, xanchor: "center", y: -0.24, yanchor: "top" } });
+    { y: ascRows.map((r) => r.province), x: ascRows.map((r) => r.spread_bp), name: "区域利差(BP)", type: "bar", orientation: "h", marker: { color: ascRows.map((r) => (r.spread_bp >= med ? "#d97706" : "#1d4ed8")) } },
+  ], { title: `${data.latest_date} · ${activeLabel} 各省排序 (BP)`, height: Math.max(420, ascRows.length * 22 + 120), margin: { l: 75, r: 30, t: 48, b: 60 } });
+
+  const availCols = Object.keys(hist.series || {});
+  const allChoiceNames = ["全国", ...rows.map((r) => r.province)].filter((p, i, arr) => availCols.includes(p) && arr.indexOf(p) === i);
+  const toggleBar = document.getElementById("regProvToggleBar");
+  if (toggleBar) {
+    toggleBar.innerHTML = allChoiceNames.map((p) => `<span class="prov-chip clickable ${STATE.rgProvinces.includes(p) ? "active" : ""}" data-prov="${esc(p)}">${esc(p)}</span>`).join("");
+    toggleBar.querySelectorAll(".prov-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const p = chip.dataset.prov;
+        STATE.rgProvinces = STATE.rgProvinces.includes(p) ? STATE.rgProvinces.filter((x) => x !== p) : [...STATE.rgProvinces, p];
+        renderRegionalHistoryChart(hist, activeLabel);
+        toggleBar.querySelectorAll(".prov-chip").forEach((c) => c.classList.toggle("active", STATE.rgProvinces.includes(c.dataset.prov)));
+      });
+    });
   }
+  renderRegionalHistoryChart(hist, activeLabel);
+
+  const dispSlice = disp.slice(getTimeframeStartIdx(disp.map((d) => d.date), STATE.timeframe));
+  if (dispSlice.length > 0) {
+    plotLineOrDual("chartRegionalDisp", [
+      { x: dispSlice.map((d) => d.date), y: dispSlice.map((d) => d.std_bp), name: "跨省标准差 Std (BP, 左轴)", type: "scatter", mode: "lines", line: { color: "#dc2626", width: 2.0 } },
+      { x: dispSlice.map((d) => d.date), y: dispSlice.map((d) => d.iqr_bp), name: "四分位距 IQR (BP, 左轴)", type: "scatter", mode: "lines", line: { color: "#d97706", width: 2.0 } },
+      { x: dispSlice.map((d) => d.date), y: dispSlice.map((d) => d.max_min_bp), name: "极差 Max-Min (BP, 右轴)", type: "scatter", mode: "lines", yaxis: "y2", line: { color: "#64748b", width: 1.5, dash: "dot" } },
+    ], {
+      title: `区域分化离散度长周期走势（${activeLabel}）`,
+      height: 310,
+      hovermode: "x unified",
+      margin: { l: 55, r: 55, t: 48, b: 82 },
+      legend: { orientation: "h", x: 0.5, xanchor: "center", y: -0.24, yanchor: "top" },
+      yaxis: { title: "Std / IQR (BP)" },
+      yaxis2: { title: "极差 Max-Min (BP)", overlaying: "y", side: "right", showgrid: false },
+    });
+  }
+}
+
+function renderRegionalHistoryChart(hist, activeLabel) {
+  const dates = hist.dates || [];
+  const series = hist.series || {};
+  const startIdx = getTimeframeStartIdx(dates, STATE.timeframe);
+  const dSlice = dates.slice(startIdx);
+  const palette = ["#dc2626", "#d97706", "#0284c7", "#0d9488", "#7c3aed", "#1d4ed8", "#16a34a", "#ea580c", "#334155"];
+  const traces = STATE.rgProvinces
+    .filter((p) => Array.isArray(series[p]))
+    .map((p, idx) => ({
+      x: dSlice,
+      y: series[p].slice(startIdx),
+      name: p,
+      type: "scatter",
+      mode: "lines",
+      line: { color: p === "全国" ? "#0f172a" : palette[idx % palette.length], width: p === "全国" ? 2.4 : 1.8, dash: p === "全国" ? "dash" : "solid" },
+    }));
+  plotLineOrDual("chartRegionalHistory", traces, {
+    title: `多省份城投超额利差历史走势对比（${activeLabel}，周频抽样）`,
+    height: 380,
+    hovermode: "x unified",
+    margin: { l: 55, r: 25, t: 48, b: 88 },
+    legend: { orientation: "h", x: 0.5, xanchor: "center", y: -0.22, yanchor: "top" },
+    yaxis: { title: "利差 (BP)" },
+  });
 }
 
 async function refreshActivePage() {
@@ -893,10 +1097,15 @@ function applyScenarioPreset() {
   const t = document.getElementById("scPresetTenor").value;
   const ytm = STATE.boot.ytm_presets?.[r]?.[t];
   const dur = STATE.boot.default_durations?.[t];
+  const rd = STATE.boot.rolldown_presets?.[r]?.[t];
   if (ytm !== undefined) document.getElementById("scYtm").value = Number(ytm).toFixed(4);
   if (dur !== undefined) document.getElementById("scDuration").value = Number(dur).toFixed(2);
   if (STATE.boot.latest_r007 !== undefined) {
     document.getElementById("scFundingRate").value = Number(STATE.boot.latest_r007).toFixed(4);
+  }
+  if (rd && document.getElementById("scRolldown") && document.getElementById("scConvexity")) {
+    document.getElementById("scRolldown").value = Number(rd.rolldown_annual_bp ?? 0).toFixed(1);
+    document.getElementById("scConvexity").value = Number(rd.convexity ?? 10.31).toFixed(2);
   }
 }
 
@@ -973,6 +1182,16 @@ async function initBootstrap(bindListeners = true) {
 
   applyScenarioPreset();
   syncEventSelectors();
+  const evSingleSel = document.getElementById("evSingleEvent");
+  if (evSingleSel) {
+    const evs = boot.historical_events || [];
+    evSingleSel.innerHTML = evs.map((e) => `<option value="${esc(e.id)}">${esc(e.name)} (${esc(e.date)})</option>`).join("");
+    if (evs.some((e) => e.id === STATE.evSingleEvent)) evSingleSel.value = STATE.evSingleEvent;
+    else if (evs.length > 0) {
+      STATE.evSingleEvent = evs[evs.length - 1].id;
+      evSingleSel.value = STATE.evSingleEvent;
+    }
+  }
   updateExportLink();
 
   // Navigation events
@@ -1066,10 +1285,12 @@ async function initBootstrap(bindListeners = true) {
     clearTimeout(scTimer);
     scTimer = setTimeout(runScenario, 80);
   };
-  ["scYtm", "scDuration", "scBenchShift", "scSpreadShift", "scLeverage", "scFundingRate", "scUseLeveredMatrix"].forEach(
+  ["scYtm", "scDuration", "scBenchShift", "scSpreadShift", "scLeverage", "scFundingRate", "scUseLeveredMatrix", "scEnableSecondOrder", "scRolldown", "scConvexity", "scTradeCost", "scCreditLoss"].forEach(
     (id) => {
-      document.getElementById(id).addEventListener("input", scheduleScenario);
-      document.getElementById(id).addEventListener("change", scheduleScenario);
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("input", scheduleScenario);
+      el.addEventListener("change", scheduleScenario);
     }
   );
 
@@ -1085,6 +1306,15 @@ async function initBootstrap(bindListeners = true) {
   document.getElementById("evTenor").addEventListener("change", (e) => {
     STATE.evTenor = e.target.value;
     loadEvents();
+  });
+  ["evSingleEvent", "evCrossTenor"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("change", (e) => {
+        STATE[id] = e.target.value;
+        loadEvents();
+      });
+    }
   });
 
   ["btPair", "btRating", "btHorizon"].forEach((id) => {
@@ -1105,15 +1335,13 @@ async function initBootstrap(bindListeners = true) {
       });
     }
   });
-  ["rgRating", "rgTenor"].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener("change", (e) => {
-        STATE[id] = e.target.value;
-        ensureV2Data().then(renderRegional);
-      });
-    }
-  });
+  const rgComboEl = document.getElementById("rgCombo");
+  if (rgComboEl) {
+    rgComboEl.addEventListener("change", (e) => {
+      STATE.rgCombo = e.target.value;
+      ensureV2Data().then(renderRegional);
+    });
+  }
   const tplBtn = document.getElementById("btnDownloadRegionalTemplate");
   if (tplBtn) {
     tplBtn.addEventListener("click", async () => {

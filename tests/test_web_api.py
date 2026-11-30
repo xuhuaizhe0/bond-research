@@ -68,7 +68,8 @@ def test_health_and_assets(base_url: str) -> None:
 def test_bootstrap_overview_structure_events_quality(base_url: str) -> None:
     boot = _assert_strict_json(requests.get(f"{base_url}/api/bootstrap", timeout=10))
     assert "AA(2)" in boot["target_ratings"]
-    assert len(boot["historical_events"]) == 6
+    assert len(boot["historical_events"]) == 8
+    assert boot.get("calc_version")
 
     ov = _assert_strict_json(
         requests.get(f"{base_url}/api/overview?benchmark=CDB&tenor=3Y&timeframe=近3年&pct_window=3", timeout=15)
@@ -85,8 +86,9 @@ def test_bootstrap_overview_structure_events_quality(base_url: str) -> None:
     ev = _assert_strict_json(
         requests.get(f"{base_url}/api/events?metric_type=credit_spread&benchmark=CDB&rating=AA(2)&tenor=3Y", timeout=15)
     )
-    assert len(ev["summary"]["rows"]) == 6
-    assert len(ev["trajectory_fig"]["data"]) == 6
+    assert len(ev["summary"]["rows"]) == 8
+    assert len(ev["trajectory_fig"]["data"]) == 8
+    assert ev["cross_rating"]["has_data"] is True
 
     ql = _assert_strict_json(requests.get(f"{base_url}/api/quality", timeout=10))
     assert len(ql["curve_quality_report"]) == 9

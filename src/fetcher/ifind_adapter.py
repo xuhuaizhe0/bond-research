@@ -281,6 +281,67 @@ class IFinDAdapter(BaseYieldAdapter):
             .reset_index(drop=True)
         )
 
+    def fetch_regional_edb(
+        self,
+        methods: Sequence[str] | None,
+        start_date: str,
+        end_date: str,
+    ) -> pd.DataFrame:
+        """Fetch 31-province LGFV excess spread series (BP) via iFinD THS_EDB."""
+        empty = pd.DataFrame({
+            "date": pd.Series(dtype="object"),
+            "province": pd.Series(dtype="object"),
+            "rating": pd.Series(dtype="object"),
+            "tenor": pd.Series(dtype="object"),
+            "spread_bp": pd.Series(dtype="float64"),
+            "yield_pct": pd.Series(dtype="float64"),
+            "source": pd.Series(dtype="object"),
+        })
+        if not self.enabled:
+            return empty
+
+        reg_edb_cfg = (self.config.get("regional", {}) or {}).get("ifind_regional_edb", {}) or {}
+        targets = list(methods) if methods is not None else list(reg_edb_cfg.keys())
+        code_to_meta: dict[str, tuple[str, str]] = {}
+        for m_name in targets:
+            prov_map = reg_edb_cfg.get(m_name, {}) or {}
+            if not isinstance(prov_map, dict):
+                continue
+            for prov, raw_code in prov_map.items():
+                code = str(raw_code or "").strip()
+                if code:
+                    code_to_meta[code] = (str(prov).strip(), str(m_name).strip())
+        if not code_to_meta:
+            return empty
+
+        raw_df = self._fetch_edb_batches(list(code_to_meta.keys()), start_date, end_date)
+        if raw_df.empty:
+            return empty
+
+        df = raw_df.copy()
+        df["edb_code"] = df["id"].astype(str).str.strip()
+        df = df[df["edb_code"].isin(code_to_meta.keys())].copy()
+        if df.empty:
+            return empty
+
+        df["date"] = pd.to_datetime(df["time"], errors="coerce").dt.strftime("%Y-%m-%d")
+        df["province"] = df["edb_code"].map(lambda c: code_to_meta[c][0])
+        df["rating"] = "全评级(超额利差)"
+        df["tenor"] = df["edb_code"].map(lambda c: code_to_meta[c][1])
+        df["spread_bp"] = pd.to_numeric(df["value"], errors="coerce")
+        df["yield_pct"] = float("nan")
+        df["source"] = "ifind_edb"
+        df = df.dropna(subset=["date", "province", "tenor", "spread_bp"])
+        if df.empty:
+            return empty
+
+        return (
+            df[["date", "province", "rating", "tenor", "spread_bp", "yield_pct", "source"]]
+            .drop_duplicates(subset=["date", "province", "rating", "tenor"], keep="last")
+            .sort_values(["date", "rating", "tenor", "province"])
+            .reset_index(drop=True)
+        )
+
     def fetch(
         self,
         curve_keys: Sequence[str],
