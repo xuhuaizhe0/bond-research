@@ -1,0 +1,25 @@
+# Python & tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Local raw & processed data caches (regenerated locally; docs/data/ holds sanitized static JSON)
+data/raw/
+data/processed/
+data/manual_import/*.csv
+data/manual_import/*.xlsx
+data/manual_import/*.xls
+
+# Credentials & local secrets
+.env
+*ACCOUNT*
+*secret*
+*password*
+
+# Logs & OS artifacts
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

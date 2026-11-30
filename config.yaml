@@ -1,0 +1,167 @@
+project_name: "中国城投债信用利差监控与定价研究系统 (V1.5)"
+start_date: "2015-01-01"
+incremental_lookback_days: 5
+
+target_ratings:
+  - "AAA"
+  - "AA+"
+  - "AA"
+  - "AA(2)"
+  - "AA-"
+
+benchmarks:
+  primary: "CDB"
+  secondary: "CGB"
+
+display_tenors:
+  - "1Y"
+  - "3Y"
+  - "5Y"
+
+storage_tenors:
+  - "3M"
+  - "6M"
+  - "1Y"
+  - "2Y"
+  - "3Y"
+  - "5Y"
+  - "7Y"
+  - "10Y"
+
+source_priority:
+  - "ifind"
+  - "chinabond"
+  - "akshare"
+
+curves:
+  CGB:
+    label: "中债国债收益率曲线"
+    provider: "中债估值中心"
+    chinabond_name: "中债国债收益率曲线"
+    chinabond_id: "2c9081e50a2f9606010a3068cae70001"
+    akshare_close_symbol: "国债"
+  CDB:
+    label: "中债国开债收益率曲线"
+    provider: "中债估值中心"
+    chinabond_name: "中债国开债收益率曲线"
+    chinabond_id: "8a8b2ca037a7ca910137bfaa94fa5057"
+    akshare_close_symbol: "政策性金融债(国开)"
+  LGFV_AAA:
+    label: "中债城投债收益率曲线(AAA)"
+    provider: "中债估值中心"
+    chinabond_name: "中债城投债收益率曲线(AAA)"
+    chinabond_id: "2c9081e91b55cc84011be3c53b710598"
+  LGFV_AA+:
+    label: "中债城投债收益率曲线(AA+)"
+    provider: "中债估值中心"
+    chinabond_name: "中债城投债收益率曲线(AA+)"
+    chinabond_id: "2c9081e91b55cc84011bd98af3dc1533"
+  LGFV_AA:
+    label: "中债城投债收益率曲线(AA)"
+    provider: "中债估值中心"
+    chinabond_name: "中债城投债收益率曲线(AA)"
+    chinabond_id: "2c9081e91b55cc84011c07e9991e15c9"
+  LGFV_AA(2):
+    label: "中债城投债收益率曲线(AA(2))"
+    provider: "中债估值中心"
+    chinabond_name: "中债城投债收益率曲线(AA(2))"
+    chinabond_id: "2c9081e916d362e1011752fa2d822f6b"
+  LGFV_AA-:
+    label: "中债城投债收益率曲线(AA-)"
+    provider: "中债估值中心"
+    chinabond_name: "中债城投债收益率曲线(AA-)"
+    chinabond_id: "2c9081e91b55cc84011bb097b0e14e96"
+
+funding_rates:
+  DR007:
+    label: "DR007（存款类机构7天质押式回购加权利率）"
+    provider: "全国银行间同业拆借中心"
+    ifind_edb: "L001619493"
+  R007:
+    label: "R007（银行间7天质押式回购加权利率）"
+    provider: "全国银行间同业拆借中心"
+    ifind_edb: "M004039736"
+
+ifind:
+  enabled: true
+  ifind_priority: true
+  cross_check_cgb: true
+  cross_check_days: 5
+  credential_file: "D:\\工作\\策略文件\\IFINDACCOUNT.txt"
+  batch_size: 20
+  # 已验证的 iFinD EDB 精确代码（与中债官网小数点后4位完全一致）。
+  # 若需新增国开债(CDB)或各评级城投债(LGFV_*)优先通过 iFinD 拉取，可按下方格式填入对应 EDB ID。
+  edb_codes:
+    CGB:
+      1Y: "L001618296"
+      2Y: "L001619275"
+      3Y: "L001618297"
+      5Y: "L001619023"
+      7Y: "L001619820"
+      10Y: "L001619604"
+    CDB: {}
+    LGFV_AAA: {}
+    LGFV_AA+: {}
+    LGFV_AA: {}
+    LGFV_AA(2): {}
+    LGFV_AA-: {}
+
+percentile_regimes:
+  full_cycle_start: "2015-01-01"
+  post_debt_swap_start: "2023-07-01"
+  regime_min_samples: 60
+
+alerts:
+  crowding_percentile_threshold: 10.0
+  repricing_20d_bp_threshold: 15.0
+  repricing_20d_zscore_threshold: 2.0
+  liquidity_dr007_20d_bp: 25.0
+  liquidity_r007_dr007_bp: 30.0
+  liquidity_sync_widening_20d_bp: 10.0
+  stale_calendar_days_threshold: 5
+  percentile_min_coverage_ratio: 0.6
+
+historical_events:
+  - id: "2016_bond_selloff"
+    date: "2016-11-01"
+    name: "2016年末债市调整"
+    category: "流动性/去杠杆"
+    summary: "资金面收紧与金融去杠杆引发的利率与信用债同步抛售"
+  - id: "2018_asset_mgmt_rules"
+    date: "2018-04-27"
+    name: "2018年资管新规落地"
+    category: "监管/信用分化"
+    summary: "资管新规正式发布，非标融资收缩加速低评级城投信用分化"
+  - id: "2020_yongcheng_default"
+    date: "2020-11-10"
+    name: "2020年11月永煤违约"
+    category: "信用冲击"
+    summary: "弱国企信用违约冲击信仰，引发弱区域与低评级城投利差脉冲走阔"
+  - id: "2022_wealth_redemption"
+    date: "2022-11-14"
+    name: "2022年11月理财赎回潮"
+    category: "流动性冲击"
+    summary: "债市快速调整触发银行理财负反馈赎回，信用利差短期急剧走阔"
+  - id: "2023_debt_swap_package"
+    date: "2023-07-24"
+    name: "2023年7月一揽子化债定调"
+    category: "政策重估"
+    summary: "政治局会议提出制定实施一揽子化债方案，城投信用利差中枢系统性下移"
+  - id: "2024_debt_swap_10t"
+    date: "2024-11-08"
+    name: "2024年11月债务置换政策"
+    category: "政策/供给收缩"
+    summary: "人大常委会批准10万亿级地方化债资源安排，城投净供给持续压降"
+
+network:
+  request_delay_range:
+    - 0.8
+    - 1.8
+  max_retries: 3
+  backoff_base: 1.5
+  timeout: 20
+
+paths:
+  raw_dir: "data/raw"
+  manual_import_dir: "data/manual_import"
+  processed_dir: "data/processed"

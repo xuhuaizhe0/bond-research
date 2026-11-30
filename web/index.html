@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>中国城投债定价与信用利差研究系统 (V1.5)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/assets/plotly.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧研究导航栏 -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-tag">FIXED INCOME RESEARCH · V1.5</div>
+        <div class="brand-title">中国城投债<br />定价与利差研究台</div>
+      </div>
+
+      <nav class="nav-list" id="navList">
+        <button class="nav-item active" data-page="overview">
+          <span class="nav-num">01</span>
+          <span class="nav-text">市场总览与估值温度计</span>
+        </button>
+        <button class="nav-item" data-page="structure">
+          <span class="nav-num">02</span>
+          <span class="nav-text">信用结构与资金面</span>
+        </button>
+        <button class="nav-item" data-page="scenario">
+          <span class="nav-num">03</span>
+          <span class="nav-text">收益情景与久期测算</span>
+        </button>
+        <button class="nav-item" data-page="events">
+          <span class="nav-num">04</span>
+          <span class="nav-text">六大历史事件复盘</span>
+        </button>
+        <button class="nav-item" data-page="quality">
+          <span class="nav-num">05</span>
+          <span class="nav-text">数据覆盖与质量台账</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-meta">
+        <div class="meta-row">
+          <span class="meta-label">最新交易日</span>
+          <span class="meta-val num" id="sideLatestDate">-</span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">数据区间</span>
+          <span class="meta-val num" id="sideDateRange">-</span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">生效数据源</span>
+          <span class="meta-val" id="sideSources">-</span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">iFinD 核验</span>
+          <span class="meta-val" id="sideCrossCheck">-</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 右侧主工作区 -->
+    <div class="main-wrap">
+      <!-- 顶部控制条 -->
+      <header class="topbar">
+        <div class="topbar-controls">
+          <div class="ctrl-group">
+            <label>时间范围</label>
+            <select id="ctrlTimeframe"></select>
+          </div>
+
+          <div class="ctrl-group">
+            <label>无风险基准</label>
+            <div class="seg-control" id="ctrlBenchmark">
+              <button type="button" class="seg-btn active" data-val="CDB">国开债</button>
+              <button type="button" class="seg-btn" data-val="CGB">国债</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <label>核心期限</label>
+            <div class="seg-control" id="ctrlTenor">
+              <button type="button" class="seg-btn" data-val="1Y">1Y</button>
+              <button type="button" class="seg-btn active" data-val="3Y">3Y</button>
+              <button type="button" class="seg-btn" data-val="5Y">5Y</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <label>主分位窗口</label>
+            <select id="ctrlPctWindow"></select>
+          </div>
+
+          <label class="checkbox-pill">
+            <input type="checkbox" id="ctrlExtraTenors" />
+            <span>扩展期限 (2Y/7Y/10Y)</span>
+          </label>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-primary" id="btnUpdate">立即增量更新</button>
+          <a class="btn btn-outline" id="btnExportHtml" href="/api/export/html">导出简报 HTML</a>
+          <a class="btn btn-outline" href="/api/export/csv">导出指标 CSV</a>
+        </div>
+      </header>
+
+      <div id="toastBanner" class="toast hidden"></div>
+
+      <!-- 页面内容区 -->
+      <main class="content">
+        <!-- 01 市场总览 -->
+        <section class="page-panel active" id="page-overview">
+          <div class="kpi-grid" id="overviewKpis"></div>
+          <div class="alerts-stack" id="overviewAlerts"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>城投债估值温度计（多周期分位对照）</h2>
+                <p class="card-sub">变动列红升绿降（走阔标红、收窄标绿）；分位数 &lt;10% 标深蓝（低风险补偿/拥挤），&gt;80% 标暖橙（高赔率区间），并列对照 2015 年全周期与 2023H2 化债后中枢。</p>
+              </div>
+              <span class="tag" id="thermBenchTag">基准：中债国开债</span>
+            </div>
+            <div class="table-wrap" id="thermometerTableWrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>分评级信用利差历史走势</h2>
+                <p class="card-sub">支持点击图例单独显隐评级曲线，并在图上叠加选定评级的 10% / 中位数 / 90% 虚线参考位与六大历史事件垂直标记。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">参考分位线
+                  <select id="ovHighlightRating"></select>
+                </label>
+                <label class="checkbox-pill">
+                  <input type="checkbox" id="ovShowEvents" checked />
+                  <span>叠加历史事件标记</span>
+                </label>
+              </div>
+            </div>
+            <div class="chart-box" id="chartOverviewCredit"></div>
+          </div>
+        </section>
+
+        <!-- 02 信用结构与资金面 -->
+        <section class="page-panel" id="page-structure">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>纯信用期限利差拆解（CTS = 城投期限利差 − 基准期限利差）</h2>
+                <p class="card-sub">剥离国开债/国债无风险曲线斜率，直接观察市场对城投长端纯信用久期的风险补偿。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">城投评级
+                  <select id="stCtsRating"></select>
+                </label>
+                <label class="inline-label">期限结构
+                  <select id="stCtsPair">
+                    <option value="5Y-1Y" selected>5Y - 1Y</option>
+                    <option value="3Y-1Y">3Y - 1Y</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="kpi-grid kpi-grid-4" id="ctsKpis"></div>
+            <div class="chart-box" id="chartCts"></div>
+            <div class="chart-box mt-16" id="chartTermNominal"></div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>等级利差（风险偏好剪刀差）</h2>
+                  <p class="card-sub" id="rsSubInfo">跟踪下沉资质风险溢价及 20 日变动脉冲（+15 BP 警戒线）。</p>
+                </div>
+                <select id="stRsPair">
+                  <option value="AA(2)-AAA" selected>AA(2) - AAA</option>
+                  <option value="AA-AAA">AA - AAA</option>
+                  <option value="AA--AAA">AA- - AAA</option>
+                  <option value="AA+-AAA">AA+ - AAA</option>
+                </select>
+              </div>
+              <div class="chart-box" id="chartRatingSpread"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>相邻评级阶梯利差拆分</h2>
+                  <p class="card-sub">逐级拆解 AA+-AAA / AA-AA+ / AA(2)-AA / AA--AA(2)，定位信用分化断点。</p>
+                </div>
+              </div>
+              <div class="chart-box" id="chartAdjacentSpread"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>银行间资金面（DR007 / R007）与杠杆息差</h2>
+                <p class="card-sub" id="fundSubInfo">同步监控存款类/非银机构资金分层（R007-DR007）与各评级城投套息空间。</p>
+              </div>
+            </div>
+            <div class="chart-box" id="chartFundingCarry"></div>
+          </div>
+        </section>
+
+        <!-- 03 收益情景测算 -->
+        <section class="page-panel" id="page-scenario">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>城投债持有期收益与盈亏平衡利差测算器</h2>
+                <p class="card-sub">支持一键带入最新曲线到期收益率与参考久期，实时分解票息收益、利率久期损益、信用利差损益与盈亏平衡利差走阔幅度。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">载入评级
+                  <select id="scPresetRating"></select>
+                </label>
+                <label class="inline-label">载入期限
+                  <select id="scPresetTenor">
+                    <option value="1Y">1Y</option>
+                    <option value="2Y">2Y</option>
+                    <option value="3Y" selected>3Y</option>
+                    <option value="5Y">5Y</option>
+                    <option value="7Y">7Y</option>
+                    <option value="10Y">10Y</option>
+                  </select>
+                </label>
+                <button type="button" class="btn btn-outline" id="btnLoadPreset">带入最新曲线参数</button>
+              </div>
+            </div>
+
+            <div class="scenario-layout">
+              <div class="scenario-inputs">
+                <div class="field-row">
+                  <label>组合到期收益率 YTM (%)</label>
+                  <input type="number" id="scYtm" value="2.1619" step="0.05" min="0" max="15" />
+                </div>
+                <div class="field-row">
+                  <label>修正久期 ModDuration (年)</label>
+                  <input type="number" id="scDuration" value="2.75" step="0.1" min="0.1" max="20" />
+                </div>
+                <div class="field-row">
+                  <label>持有时间</label>
+                  <div class="seg-control seg-full" id="scHorizon">
+                    <button type="button" class="seg-btn" data-val="1">1个月</button>
+                    <button type="button" class="seg-btn" data-val="3">3个月</button>
+                    <button type="button" class="seg-btn" data-val="6">6个月</button>
+                    <button type="button" class="seg-btn active" data-val="12">1年</button>
+                  </div>
+                </div>
+                <div class="field-row">
+                  <div class="range-head">
+                    <label>基准利率变化 (BP)</label>
+                    <span class="num badge-val" id="scBenchVal">0 BP</span>
+                  </div>
+                  <input type="range" id="scBenchShift" min="-100" max="100" step="5" value="0" />
+                </div>
+                <div class="field-row">
+                  <div class="range-head">
+                    <label>信用利差变化 (BP)</label>
+                    <span class="num badge-val" id="scSpreadVal">+30 BP</span>
+                  </div>
+                  <input type="range" id="scSpreadShift" min="-100" max="150" step="5" value="30" />
+                </div>
+                <div class="field-row">
+                  <div class="range-head">
+                    <label>杠杆倍数 (1.0x = 无杠杆)</label>
+                    <span class="num badge-val" id="scLevVal">1.0x</span>
+                  </div>
+                  <input type="range" id="scLeverage" min="1.0" max="2.0" step="0.1" value="1.0" />
+                </div>
+                <div class="field-row">
+                  <label>回购融资成本 R007 (%)</label>
+                  <input type="number" id="scFundingRate" value="1.4234" step="0.05" min="0" max="10" />
+                </div>
+                <label class="checkbox-pill mt-8">
+                  <input type="checkbox" id="scUseLeveredMatrix" />
+                  <span>热力图按杠杆后收益展示</span>
+                </label>
+              </div>
+
+              <div class="scenario-outputs">
+                <div class="kpi-grid kpi-grid-5" id="scenarioKpis"></div>
+                <div class="note-banner hidden" id="scenarioLevBanner"></div>
+                <div class="chart-box" id="chartScenarioHeatmap"></div>
+                <p class="footnote">口径说明：采用收益率乘持有期及修正久期一阶近似（未计入凸性、骑乘效应、交易费用与违约信用损失），用于量化估值波动安全垫与盈亏平衡利差空间。</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 04 历史事件复盘 -->
+        <section class="page-panel" id="page-events">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>六大历史信用与政策事件复盘（T-20 至 T+120 交易日）</h2>
+                <p class="card-sub">统计 2016 债灾、2018 资管新规、2020 永煤、2022 理财赎回、2023 一揽子化债及 2024 债务置换前后的利差走阔幅度与修复耗时。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">指标类型
+                  <select id="evMetricType">
+                    <option value="credit_spread" selected>信用利差 (LGFV - 基准)</option>
+                    <option value="rating_spread">等级利差 (下沉 - AAA)</option>
+                    <option value="credit_term_spread">纯信用期限利差 (CTS)</option>
+                  </select>
+                </label>
+                <label class="inline-label">评级/组合
+                  <select id="evRating"></select>
+                </label>
+                <label class="inline-label">期限
+                  <select id="evTenor"></select>
+                </label>
+              </div>
+            </div>
+            <div class="table-wrap" id="eventSummaryTableWrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>事件窗口相对走势对齐对比</h2>
+                <p class="card-sub">以事件基准日 T0 为 0 点，对比各次冲击前 20 日至后 120 日利差累计变化（BP）。</p>
+              </div>
+            </div>
+            <div class="chart-box" id="chartEventTraj"></div>
+          </div>
+        </section>
+
+        <!-- 05 数据覆盖与质量台账 -->
+        <section class="page-panel" id="page-quality">
+          <div class="kpi-grid kpi-grid-4" id="qualityKpis"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>分序列覆盖区间与缺失率审计表</h2>
+                <p class="card-sub">独立维护每条中债曲线与资金利率的起止日期、交易日数、缺口数、编制机构及质量状态。</p>
+              </div>
+            </div>
+            <div class="table-wrap" id="qualityTableWrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>历史估值修订记录（Revision Log）</h2>
+                <p class="card-sub">增量更新回溯 5 天窗口内若检测到官方估值微调，将自动留痕记录新旧值差异（BP）。</p>
+              </div>
+            </div>
+            <div class="table-wrap" id="revisionTableWrap"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

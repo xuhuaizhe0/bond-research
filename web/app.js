@@ -1,0 +1,725 @@
+/* Frontend application logic for the V1.5 LGFV Credit Spread Research Website */
+
+const STATE = {
+  page: "overview",
+  benchmark: "CDB",
+  tenor: "3Y",
+  timeframe: "近3年",
+  pctWindow: "3",
+  extraTenors: false,
+  highlightRating: "AA(2)",
+  showEvents: true,
+  ctsRating: "AA(2)",
+  ctsPair: "5Y-1Y",
+  rsPair: "AA(2)-AAA",
+  scHorizon: 12,
+  evMetricType: "credit_spread",
+  evRating: "AA(2)",
+  evTenor: "3Y",
+  boot: null,
+  loadedPages: new Set(),
+};
+
+const CAT_LABELS = {
+  valuation: "估值",
+  liquidity: "流动性",
+  credit: "信用",
+  data: "数据",
+};
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtNum(val, digits = 2, signed = false, suffix = "") {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "-";
+  const num = Number(val);
+  const sign = signed && num > 0 ? "+" : "";
+  return `${sign}${num.toFixed(digits)}${suffix}`;
+}
+
+async function apiGet(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+async function apiPost(url, payload) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function showToast(msg, kind = "info", autoHideMs = 4500) {
+  const el = document.getElementById("toastBanner");
+  el.textContent = msg;
+  el.className = `toast ${kind}`;
+  if (autoHideMs > 0) {
+    setTimeout(() => {
+      el.classList.add("hidden");
+    }, autoHideMs);
+  }
+}
+
+function renderPlot(containerId, figDict) {
+  const el = document.getElementById(containerId);
+  if (!el || !figDict) return;
+  const layout = Object.assign({ autosize: true }, figDict.layout || {});
+  Plotly.react(el, figDict.data || [], layout, {
+    responsive: true,
+    displaylogo: false,
+    modeBarButtonsToRemove: ["lasso2d", "select2d"],
+  });
+}
+
+function resizeVisiblePlots() {
+  const activePanel = document.querySelector(".page-panel.active");
+  if (!activePanel) return;
+  activePanel.querySelectorAll(".chart-box").forEach((box) => {
+    if (box.data) {
+      Plotly.Plots.resize(box);
+    }
+  });
+}
+
+function updateExportLink() {
+  const a = document.getElementById("btnExportHtml");
+  const params = new URLSearchParams({
+    benchmark: STATE.benchmark,
+    tenor: STATE.tenor,
+    timeframe: STATE.timeframe,
+    pct_window: STATE.pctWindow,
+    highlight_rating: STATE.highlightRating,
+  });
+  a.href = `/api/export/html?${params.toString()}`;
+}
+
+function renderAlerts(alerts, containerId) {
+  const wrap = document.getElementById(containerId);
+  if (!alerts || alerts.length === 0) {
+    wrap.innerHTML = `<div class="alert-banner ok"><span class="alert-cat">正常</span><div><strong>运行平稳</strong>：当前未触发估值、流动性、信用或数据质量预警。</div></div>`;
+    return;
+  }
+  wrap.innerHTML = alerts
+    .map((a) => {
+      const cls = a.level === "error" ? "error" : "warning";
+      const cat = CAT_LABELS[a.category] || a.category || "提示";
+      return `<div class="alert-banner ${cls}">
+        <span class="alert-cat">${esc(cat)}</span>
+        <div><strong>${esc(a.title)}</strong>：${esc(a.detail)}</div>
+      </div>`;
+    })
+    .join("");
+}
+
+function pctClass(val) {
+  const n = Number(val);
+  if (n < 10) return "pct-crowded";
+  if (n > 80) return "pct-cheap";
+  if (n < 25) return "pct-low";
+  if (n > 65) return "pct-high";
+  return "";
+}
+
+function renderThermometerTable(therm) {
+  const wrap = document.getElementById("thermometerTableWrap");
+  if (!therm || !therm.rows || therm.rows.length === 0) {
+    wrap.innerHTML = `<p class="card-sub">当前筛选条件下暂无估值温度计数据。</p>`;
+    return;
+  }
+  const cols = therm.columns;
+  const deltaSet = new Set(therm.delta_columns || []);
+  const pctSet = new Set(therm.pct_columns || []);
+  const numSet = new Set(["到期收益率(%)", "信用利差(BP)", ...deltaSet, ...pctSet]);
+
+  const thead = `<thead><tr>${cols
+    .map((c) => `<th class="${numSet.has(c) ? "num-col" : ""}">${esc(c)}</th>`)
+    .join("")}</tr></thead>`;
+
+  const tbody = `<tbody>${therm.rows
+    .map((row) => {
+      const tds = cols
+        .map((c) => {
+          const val = row[c];
+          if (deltaSet.has(c)) {
+            if (val === null || val === undefined) return `<td class="num-col muted-cell">-</td>`;
+            const n = Number(val);
+            const cls = n > 0 ? "delta-pos" : n < 0 ? "delta-neg" : "";
+            return `<td class="num-col ${cls}">${fmtNum(n, 2, true)}</td>`;
+          }
+          if (pctSet.has(c)) {
+            if (val === null || val === undefined) return `<td class="num-col muted-cell">-</td>`;
+            const cls = pctClass(val);
+            return `<td class="num-col"><span class="pct-pill ${cls}">${Number(val).toFixed(1)}%</span></td>`;
+          }
+          if (c === "到期收益率(%)") {
+            return `<td class="num-col">${fmtNum(val, 4)}</td>`;
+          }
+          if (c === "信用利差(BP)") {
+            return `<td class="num-col"><strong>${fmtNum(val, 2)}</strong></td>`;
+          }
+          return `<td>${esc(val)}</td>`;
+        })
+        .join("");
+      return `<tr>${tds}</tr>`;
+    })
+    .join("")}</tbody>`;
+
+  wrap.innerHTML = `<table class="fin-table">${thead}${tbody}</table>`;
+}
+
+async function loadOverview() {
+  const params = new URLSearchParams({
+    benchmark: STATE.benchmark,
+    tenor: STATE.tenor,
+    timeframe: STATE.timeframe,
+    pct_window: STATE.pctWindow,
+    highlight_rating: STATE.highlightRating,
+    show_events: STATE.showEvents ? "1" : "0",
+    extra_tenors: STATE.extraTenors ? "1" : "0",
+  });
+  const data = await apiGet(`/api/overview?${params.toString()}`);
+
+  const k = data.kpis || {};
+  const benchTxt = STATE.benchmark === "CDB" ? "中债国开债" : "中债国债";
+  document.getElementById("thermBenchTag").textContent = `基准：${benchTxt}`;
+
+  const d20Color = k.highlight_delta_20d_bp > 0 ? "delta-pos" : k.highlight_delta_20d_bp < 0 ? "delta-neg" : "";
+  const rsColor = k.rating_spread_delta_20d > 0 ? "delta-pos" : k.rating_spread_delta_20d < 0 ? "delta-neg" : "";
+
+  document.getElementById("overviewKpis").innerHTML = `
+    <div class="kpi-card highlight">
+      <div class="kpi-label">${esc(k.highlight_label || "核心信用利差")}</div>
+      <div class="kpi-value num">${fmtNum(k.highlight_spread_bp, 2, false, " BP")}</div>
+      <div class="kpi-sub">20D: <span class="${d20Color}">${fmtNum(k.highlight_delta_20d_bp, 2, true, " BP")}</span></div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">分位数对照 (3Y / 化债后)</div>
+      <div class="kpi-value num">${fmtNum(k.highlight_pct_3y, 1, false, "%")} <span style="font-size:14px;color:#64748b">/ ${fmtNum(k.highlight_pct_post, 1, false, "%")}</span></div>
+      <div class="kpi-sub">近3年窗口 vs 2023H2 化债后中枢</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">等级利差 ${esc(k.rating_pair_label || "")}</div>
+      <div class="kpi-value num">${fmtNum(k.rating_spread_bp, 2, false, " BP")}</div>
+      <div class="kpi-sub">20D: <span class="${rsColor}">${fmtNum(k.rating_spread_delta_20d, 2, true, " BP")}</span> · Z=${fmtNum(k.rating_spread_zscore, 2, true)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">银行间资金面 (DR007 / R007)</div>
+      <div class="kpi-value num">${fmtNum(k.dr007_pct, 2, false, "%")} / ${fmtNum(k.r007_pct, 2, false, "%")}</div>
+      <div class="kpi-sub">非银分层：${k.r007_pct !== null && k.dr007_pct !== null ? ((k.r007_pct - k.dr007_pct) * 100).toFixed(1) + " BP" : "-"}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">最新交易日 / 预警数</div>
+      <div class="kpi-value num">${esc(k.latest_trade_date || "-")}</div>
+      <div class="kpi-sub">当前触发预警：<strong>${k.alert_count ?? 0}</strong> 项</div>
+    </div>
+  `;
+
+  renderAlerts(data.alerts, "overviewAlerts");
+  renderThermometerTable(data.thermometer);
+  renderPlot("chartOverviewCredit", data.credit_fig);
+  STATE.loadedPages.add("overview");
+}
+
+async function loadStructure() {
+  const params = new URLSearchParams({
+    benchmark: STATE.benchmark,
+    tenor: STATE.tenor,
+    timeframe: STATE.timeframe,
+    cts_rating: STATE.ctsRating,
+    cts_pair: STATE.ctsPair,
+    rs_pair: STATE.rsPair,
+  });
+  const data = await apiGet(`/api/structure?${params.toString()}`);
+  const cts = (data.summary && data.summary.cts) || {};
+  const rs = (data.summary && data.summary.rating_spread) || {};
+  const fd = (data.summary && data.summary.funding) || {};
+
+  document.getElementById("ctsKpis").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">城投名义期限利差 (${esc(STATE.ctsRating)} ${esc(STATE.ctsPair)})</div>
+      <div class="kpi-value num">${fmtNum(cts.nominal_term_bp, 2, false, " BP")}</div>
+      <div class="kpi-sub">含无风险与信用两重期限溢价</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">基准利率期限利差 (${esc(STATE.benchmark)} ${esc(STATE.ctsPair)})</div>
+      <div class="kpi-value num">${fmtNum(cts.bench_term_bp, 2, false, " BP")}</div>
+      <div class="kpi-sub">纯无风险利率曲线斜率</div>
+    </div>
+    <div class="kpi-card highlight">
+      <div class="kpi-label">纯信用期限利差 (CTS)</div>
+      <div class="kpi-value num">${fmtNum(cts.cts_bp, 2, false, " BP")}</div>
+      <div class="kpi-sub">20D 变动：${fmtNum(cts.cts_delta_20d_bp, 2, true, " BP")}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">CTS 近3年分位数</div>
+      <div class="kpi-value num">${fmtNum(cts.cts_pct_3y, 1, false, "%")}</div>
+      <div class="kpi-sub">评估长端纯信用久期补偿水平</div>
+    </div>
+  `;
+
+  document.getElementById("rsSubInfo").textContent =
+    `最新 ${rs.pair || STATE.rsPair} (${STATE.tenor})：${fmtNum(rs.value_bp, 2, false, " BP")} ｜ 20D：${fmtNum(rs.delta_20d_bp, 2, true, " BP")} ｜ 3Y Z-score：${fmtNum(rs.zscore_20d, 2, true)}`;
+  document.getElementById("fundSubInfo").textContent =
+    `最新非银分层 R007-DR007：${fmtNum(fd.r007_dr007_bp, 2, false, " BP")} ｜ ${fd.carry_label || "杠杆息差"}：${fmtNum(fd.carry_vs_r007_bp, 2, false, " BP")}`;
+
+  renderPlot("chartCts", data.cts_fig);
+  renderPlot("chartTermNominal", data.term_fig);
+  renderPlot("chartRatingSpread", data.rating_fig);
+  renderPlot("chartAdjacentSpread", data.adjacent_fig);
+  renderPlot("chartFundingCarry", data.funding_fig);
+  STATE.loadedPages.add("structure");
+}
+
+async function runScenario() {
+  const payload = {
+    ytm_pct: Number(document.getElementById("scYtm").value),
+    mod_duration: Number(document.getElementById("scDuration").value),
+    horizon_months: Number(STATE.scHorizon),
+    bench_shift_bp: Number(document.getElementById("scBenchShift").value),
+    spread_shift_bp: Number(document.getElementById("scSpreadShift").value),
+    leverage_ratio: Number(document.getElementById("scLeverage").value),
+    funding_rate_pct: Number(document.getElementById("scFundingRate").value),
+    use_levered_matrix: document.getElementById("scUseLeveredMatrix").checked,
+  };
+  const data = await apiPost("/api/scenario", payload);
+  const r = data.result;
+  const retCls = r.unlevered_total_return_pct >= 0 ? "delta-neg" : "delta-pos";
+
+  document.getElementById("scenarioKpis").innerHTML = `
+    <div class="kpi-card highlight">
+      <div class="kpi-label">预计持有期收益(无杠杆)</div>
+      <div class="kpi-value num ${retCls}">${fmtNum(r.unlevered_total_return_pct, 2, true, "%")}</div>
+      <div class="kpi-sub">持有 ${STATE.scHorizon} 个月</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">静态票息收益</div>
+      <div class="kpi-value num">${fmtNum(r.static_carry_pct, 2, true, "%")}</div>
+      <div class="kpi-sub">YTM × T</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">基准利率久期贡献</div>
+      <div class="kpi-value num">${fmtNum(r.bench_rate_pnl_pct, 2, true, "%")}</div>
+      <div class="kpi-sub">-D × Δ基准</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">信用利差久期贡献</div>
+      <div class="kpi-value num">${fmtNum(r.spread_pnl_pct, 2, true, "%")}</div>
+      <div class="kpi-sub">-D × Δ利差</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">盈亏平衡利差走阔</div>
+      <div class="kpi-value num">${fmtNum(r.breakeven_spread_bp, 1, true, " BP")}</div>
+      <div class="kpi-sub">抗风险缓冲上限</div>
+    </div>
+  `;
+
+  const levBanner = document.getElementById("scenarioLevBanner");
+  if (payload.leverage_ratio > 1.0) {
+    levBanner.classList.remove("hidden");
+    levBanner.innerHTML = `<strong>${payload.leverage_ratio.toFixed(1)} 倍杠杆测算</strong>：扣除融资成本 <strong>${fmtNum(r.funding_cost_pct, 2)}%</strong> 后，杠杆后预计持有期总收益为 <strong>${fmtNum(r.levered_total_return_pct, 2, true, "%")}</strong>。`;
+  } else {
+    levBanner.classList.add("hidden");
+  }
+
+  renderPlot("chartScenarioHeatmap", data.heatmap_fig);
+  STATE.loadedPages.add("scenario");
+}
+
+function syncEventSelectors() {
+  const mType = document.getElementById("evMetricType").value;
+  STATE.evMetricType = mType;
+  const rSel = document.getElementById("evRating");
+  const tSel = document.getElementById("evTenor");
+
+  const ratings =
+    mType === "rating_spread"
+      ? ["AA(2)-AAA", "AA-AAA", "AA--AAA", "AA+-AAA"]
+      : (STATE.boot?.target_ratings || ["AAA", "AA+", "AA", "AA(2)", "AA-"]);
+  const tenors = mType === "credit_term_spread" ? ["5Y-1Y", "3Y-1Y"] : ["1Y", "3Y", "5Y"];
+
+  if (!ratings.includes(STATE.evRating)) {
+    STATE.evRating = ratings.includes("AA(2)") ? "AA(2)" : ratings[0];
+  }
+  if (!tenors.includes(STATE.evTenor)) {
+    STATE.evTenor = tenors.includes("3Y") ? "3Y" : tenors[0];
+  }
+
+  rSel.innerHTML = ratings.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join("");
+  rSel.value = STATE.evRating;
+  tSel.innerHTML = tenors.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+  tSel.value = STATE.evTenor;
+}
+
+async function loadEvents() {
+  const params = new URLSearchParams({
+    metric_type: STATE.evMetricType,
+    benchmark: STATE.evMetricType === "rating_spread" ? "AAA" : STATE.benchmark,
+    rating: STATE.evRating,
+    tenor: STATE.evTenor,
+  });
+  const data = await apiGet(`/api/events?${params.toString()}`);
+
+  const wrap = document.getElementById("eventSummaryTableWrap");
+  const sum = data.summary || {};
+  if (!sum.rows || sum.rows.length === 0) {
+    wrap.innerHTML = `<p class="card-sub">当前选择在历史事件窗口内暂无足够数据。</p>`;
+  } else {
+    const cols = sum.columns;
+    const deltaSet = new Set(sum.delta_columns || []);
+    const numSet = new Set(["T0利差(BP)", ...deltaSet]);
+    const thead = `<thead><tr>${cols
+      .map((c) => `<th class="${numSet.has(c) ? "num-col" : ""}">${esc(c)}</th>`)
+      .join("")}</tr></thead>`;
+    const tbody = `<tbody>${sum.rows
+      .map((row) => {
+        const tds = cols
+          .map((c) => {
+            const val = row[c];
+            if (deltaSet.has(c)) {
+              if (val === null || val === undefined) return `<td class="num-col muted-cell">-</td>`;
+              const n = Number(val);
+              const cls = n > 0 ? "delta-pos" : n < 0 ? "delta-neg" : "";
+              return `<td class="num-col ${cls}">${fmtNum(n, 2, true)}</td>`;
+            }
+            if (c === "T0利差(BP)") return `<td class="num-col"><strong>${fmtNum(val, 2)}</strong></td>`;
+            return `<td>${esc(val)}</td>`;
+          })
+          .join("");
+        return `<tr>${tds}</tr>`;
+      })
+      .join("")}</tbody>`;
+    wrap.innerHTML = `<table class="fin-table">${thead}${tbody}</table>`;
+  }
+
+  renderPlot("chartEventTraj", data.trajectory_fig);
+  STATE.loadedPages.add("events");
+}
+
+async function loadQuality() {
+  const data = await apiGet("/api/quality");
+  const xc = data.ifind_cross_check || {};
+  const xcTxt = xc.status === "ok" ? `通过 (${xc.max_diff_bp} BP)` : (xc.status || "-");
+
+  document.getElementById("qualityKpis").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">数据覆盖区间</div>
+      <div class="kpi-value num" style="font-size:16px">${esc(data.earliest_trade_date || "-")} ~ ${esc(data.latest_trade_date || "-")}</div>
+      <div class="kpi-sub">最近更新：${esc(data.updated_at || "-")}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">收益率 / 资金面记录</div>
+      <div class="kpi-value num">${Number(data.total_yield_rows || 0).toLocaleString()} / ${Number(data.total_funding_rows || 0).toLocaleString()}</div>
+      <div class="kpi-sub">衍生指标总计：${Number(data.total_metric_rows || 0).toLocaleString()} 条</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">iFinD 交叉核验</div>
+      <div class="kpi-value">${esc(xcTxt)}</div>
+      <div class="kpi-sub">匹配点数：${xc.matched_points ?? 0}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">历史修订记录数</div>
+      <div class="kpi-value num">${data.revisions_recorded ?? 0}</div>
+      <div class="kpi-sub">近5日回溯变动自动留痕</div>
+    </div>
+  `;
+
+  const qWrap = document.getElementById("qualityTableWrap");
+  const rows = data.curve_quality_report || [];
+  if (rows.length === 0) {
+    qWrap.innerHTML = `<p class="card-sub">暂无分序列质量报告。</p>`;
+  } else {
+    qWrap.innerHTML = `<table class="fin-table">
+      <thead><tr>
+        <th>序列代码</th><th>序列名称</th><th>类别</th><th>编制机构</th><th>生效来源</th>
+        <th>最早日期</th><th>最新日期</th><th class="num-col">交易日数</th><th class="num-col">缺口天数</th><th class="num-col">缺失率(%)</th><th>状态</th>
+      </tr></thead>
+      <tbody>${rows
+        .map((r) => {
+          const stCls = r.quality_status === "正常" ? "status-ok" : r.quality_status === "存在缺口" ? "status-warn" : "status-bad";
+          return `<tr>
+            <td><strong>${esc(r.series_key)}</strong></td>
+            <td>${esc(r.series_name)}</td>
+            <td>${esc(r.category)}</td>
+            <td>${esc(r.provider)}</td>
+            <td>${esc((r.sources || []).join(", "))}</td>
+            <td class="num-col">${esc(r.earliest_date || "-")}</td>
+            <td class="num-col">${esc(r.latest_date || "-")}</td>
+            <td class="num-col">${r.trading_days ?? 0}</td>
+            <td class="num-col">${r.missing_dates_count ?? 0}</td>
+            <td class="num-col">${fmtNum(r.missing_rate_pct, 3)}</td>
+            <td><span class="status-pill ${stCls}">${esc(r.quality_status)}</span></td>
+          </tr>`;
+        })
+        .join("")}</tbody>
+    </table>`;
+  }
+
+  const rWrap = document.getElementById("revisionTableWrap");
+  const revs = data.revisions || [];
+  if (revs.length === 0) {
+    rWrap.innerHTML = `<p class="card-sub">当前尚无触发历史数值修订的记录（回溯窗口内数值无变动时保持为空）。</p>`;
+  } else {
+    rWrap.innerHTML = `<table class="fin-table">
+      <thead><tr><th>修订时间</th><th>交易日</th><th>曲线</th><th>期限</th><th class="num-col">旧值(%)</th><th class="num-col">新值(%)</th><th class="num-col">差异(BP)</th><th>来源变更</th></tr></thead>
+      <tbody>${revs
+        .map(
+          (rv) => `<tr>
+            <td class="num-col">${esc(rv.revised_at)}</td>
+            <td class="num-col">${esc(rv.date)}</td>
+            <td>${esc(rv.curve_key)}</td>
+            <td>${esc(rv.tenor)}</td>
+            <td class="num-col">${fmtNum(rv.old_yield_pct, 4)}</td>
+            <td class="num-col">${fmtNum(rv.new_yield_pct, 4)}</td>
+            <td class="num-col">${fmtNum(rv.diff_bp, 2, true)}</td>
+            <td>${esc(rv.old_source)} → ${esc(rv.new_source)}</td>
+          </tr>`
+        )
+        .join("")}</tbody>
+    </table>`;
+  }
+  STATE.loadedPages.add("quality");
+}
+
+async function refreshActivePage() {
+  try {
+    if (STATE.page === "overview") await loadOverview();
+    else if (STATE.page === "structure") await loadStructure();
+    else if (STATE.page === "scenario") await runScenario();
+    else if (STATE.page === "events") await loadEvents();
+    else if (STATE.page === "quality") await loadQuality();
+    setTimeout(resizeVisiblePlots, 60);
+  } catch (err) {
+    showToast(`数据加载失败：${err.message}`, "error", 6000);
+  }
+}
+
+function switchPage(pageName) {
+  STATE.page = pageName;
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    b.classList.toggle("active", b.dataset.page === pageName);
+  });
+  document.querySelectorAll(".page-panel").forEach((p) => {
+    p.classList.toggle("active", p.id === `page-${pageName}`);
+  });
+  refreshActivePage();
+}
+
+function applyScenarioPreset() {
+  if (!STATE.boot) return;
+  const r = document.getElementById("scPresetRating").value;
+  const t = document.getElementById("scPresetTenor").value;
+  const ytm = STATE.boot.ytm_presets?.[r]?.[t];
+  const dur = STATE.boot.default_durations?.[t];
+  if (ytm !== undefined) document.getElementById("scYtm").value = Number(ytm).toFixed(4);
+  if (dur !== undefined) document.getElementById("scDuration").value = Number(dur).toFixed(2);
+  if (STATE.boot.latest_r007 !== undefined) {
+    document.getElementById("scFundingRate").value = Number(STATE.boot.latest_r007).toFixed(4);
+  }
+}
+
+async function triggerIncrementalUpdate() {
+  const btn = document.getElementById("btnUpdate");
+  btn.disabled = true;
+  btn.textContent = "更新中...";
+  showToast("正在后台执行分曲线增量更新与指标重算，期间可继续浏览页面...", "info", 0);
+  try {
+    await apiPost("/api/update", { mode: "incremental", source: "auto" });
+    const timer = setInterval(async () => {
+      try {
+        const st = await apiGet("/api/update/status");
+        if (st.state === "running") return;
+        clearInterval(timer);
+        btn.disabled = false;
+        btn.textContent = "立即增量更新";
+        if (st.state === "done") {
+          showToast(`更新完成！最新交易日：${st.latest_trade_date || "-"}（耗时 ${st.elapsed_sec}s）`, "success", 5000);
+          await initBootstrap(false);
+          await refreshActivePage();
+        } else {
+          showToast(`更新失败：${st.error || "未知错误"}`, "error", 7000);
+        }
+      } catch (pollErr) {
+        clearInterval(timer);
+        btn.disabled = false;
+        btn.textContent = "立即增量更新";
+        showToast(`查询更新状态失败：${pollErr.message}`, "error", 6000);
+      }
+    }, 1500);
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "立即增量更新";
+    showToast(`启动更新失败：${err.message}`, "error", 6000);
+  }
+}
+
+async function initBootstrap(bindListeners = true) {
+  const boot = await apiGet("/api/bootstrap");
+  STATE.boot = boot;
+
+  document.getElementById("sideLatestDate").textContent = boot.latest_trade_date || "-";
+  document.getElementById("sideDateRange").textContent =
+    boot.earliest_trade_date && boot.latest_trade_date
+      ? `${boot.earliest_trade_date.slice(0, 7)} ~ ${boot.latest_trade_date.slice(0, 7)}`
+      : "-";
+  document.getElementById("sideSources").textContent = (boot.active_sources || []).join(", ") || "-";
+  const xc = boot.ifind_cross_check || {};
+  document.getElementById("sideCrossCheck").textContent =
+    xc.status === "ok" ? `通过 (${xc.max_diff_bp} BP)` : (xc.status || "-");
+
+  if (!bindListeners) return;
+
+  // Populate dropdowns
+  const tfSel = document.getElementById("ctrlTimeframe");
+  tfSel.innerHTML = boot.timeframes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+  tfSel.value = STATE.timeframe;
+
+  const pwSel = document.getElementById("ctrlPctWindow");
+  pwSel.innerHTML = boot.pct_windows
+    .map((p) => `<option value="${esc(p.value)}">${esc(p.label)}</option>`)
+    .join("");
+  pwSel.value = STATE.pctWindow;
+
+  const ratings = boot.target_ratings || ["AAA", "AA+", "AA", "AA(2)", "AA-"];
+  ["ovHighlightRating", "stCtsRating", "scPresetRating"].forEach((id) => {
+    const sel = document.getElementById(id);
+    sel.innerHTML = ratings.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join("");
+    sel.value = ratings.includes("AA(2)") ? "AA(2)" : ratings[0];
+  });
+
+  applyScenarioPreset();
+  syncEventSelectors();
+  updateExportLink();
+
+  // Navigation events
+  document.querySelectorAll("#navList .nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => switchPage(btn.dataset.page));
+  });
+
+  // Topbar events
+  tfSel.addEventListener("change", () => {
+    STATE.timeframe = tfSel.value;
+    updateExportLink();
+    refreshActivePage();
+  });
+  pwSel.addEventListener("change", () => {
+    STATE.pctWindow = pwSel.value;
+    updateExportLink();
+    if (STATE.page === "overview") refreshActivePage();
+  });
+  document.querySelectorAll("#ctrlBenchmark .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#ctrlBenchmark .seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      STATE.benchmark = btn.dataset.val;
+      updateExportLink();
+      refreshActivePage();
+    });
+  });
+  document.querySelectorAll("#ctrlTenor .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#ctrlTenor .seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      STATE.tenor = btn.dataset.val;
+      updateExportLink();
+      refreshActivePage();
+    });
+  });
+  document.getElementById("ctrlExtraTenors").addEventListener("change", (e) => {
+    STATE.extraTenors = e.target.checked;
+    if (STATE.page === "overview") refreshActivePage();
+  });
+
+  document.getElementById("btnUpdate").addEventListener("click", triggerIncrementalUpdate);
+
+  // Page 01 controls
+  document.getElementById("ovHighlightRating").addEventListener("change", (e) => {
+    STATE.highlightRating = e.target.value;
+    updateExportLink();
+    loadOverview();
+  });
+  document.getElementById("ovShowEvents").addEventListener("change", (e) => {
+    STATE.showEvents = e.target.checked;
+    loadOverview();
+  });
+
+  // Page 02 controls
+  document.getElementById("stCtsRating").addEventListener("change", (e) => {
+    STATE.ctsRating = e.target.value;
+    loadStructure();
+  });
+  document.getElementById("stCtsPair").addEventListener("change", (e) => {
+    STATE.ctsPair = e.target.value;
+    loadStructure();
+  });
+  document.getElementById("stRsPair").addEventListener("change", (e) => {
+    STATE.rsPair = e.target.value;
+    loadStructure();
+  });
+
+  // Page 03 controls
+  document.getElementById("btnLoadPreset").addEventListener("click", () => {
+    applyScenarioPreset();
+    runScenario();
+  });
+  document.querySelectorAll("#scHorizon .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#scHorizon .seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      STATE.scHorizon = Number(btn.dataset.val);
+      runScenario();
+    });
+  });
+
+  let scTimer = null;
+  const scheduleScenario = () => {
+    const bVal = Number(document.getElementById("scBenchShift").value);
+    const sVal = Number(document.getElementById("scSpreadShift").value);
+    const lVal = Number(document.getElementById("scLeverage").value);
+    document.getElementById("scBenchVal").textContent = `${bVal > 0 ? "+" : ""}${bVal} BP`;
+    document.getElementById("scSpreadVal").textContent = `${sVal > 0 ? "+" : ""}${sVal} BP`;
+    document.getElementById("scLevVal").textContent = `${lVal.toFixed(1)}x`;
+    clearTimeout(scTimer);
+    scTimer = setTimeout(runScenario, 80);
+  };
+  ["scYtm", "scDuration", "scBenchShift", "scSpreadShift", "scLeverage", "scFundingRate", "scUseLeveredMatrix"].forEach(
+    (id) => {
+      document.getElementById(id).addEventListener("input", scheduleScenario);
+      document.getElementById(id).addEventListener("change", scheduleScenario);
+    }
+  );
+
+  // Page 04 controls
+  document.getElementById("evMetricType").addEventListener("change", () => {
+    syncEventSelectors();
+    loadEvents();
+  });
+  document.getElementById("evRating").addEventListener("change", (e) => {
+    STATE.evRating = e.target.value;
+    loadEvents();
+  });
+  document.getElementById("evTenor").addEventListener("change", (e) => {
+    STATE.evTenor = e.target.value;
+    loadEvents();
+  });
+
+  window.addEventListener("resize", resizeVisiblePlots);
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+  try {
+    await initBootstrap(true);
+    await refreshActivePage();
+  } catch (err) {
+    showToast(`初始化失败：${err.message}`, "error", 0);
+  }
+});
