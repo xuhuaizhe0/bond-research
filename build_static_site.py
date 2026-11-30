@@ -19,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.calculator.alerts import evaluate_alerts
 from src.calculator.scenario import DEFAULT_MOD_DURATION_BY_TENOR
+from src.calculator.v2_bundle import build_v2_analytics_bundle
 from src.config import load_config, resolve_paths
 from src.fetcher.manager import YieldDataManager
 from src.visualizer.charts import TIMEFRAME_OFFSETS
@@ -155,6 +156,9 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
     metrics_df = mgr.load_spread_metrics()
     funding_df = mgr.load_funding_rates()
     rev_df = mgr.load_revision_log()
+    wealth_df = mgr.load_wealth_indices()
+    macro_df = mgr.load_macro_drivers()
+    regional_df = mgr.load_regional_spreads()
     status = mgr.load_status()
 
     if metrics_df.empty:
@@ -221,6 +225,9 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
         "total_yield_rows": status.get("total_yield_rows", 0),
         "total_funding_rows": status.get("total_funding_rows", 0),
         "total_metric_rows": status.get("total_metric_rows", len(metrics_df)),
+        "total_wealth_rows": status.get("total_wealth_rows", len(wealth_df)),
+        "total_macro_rows": status.get("total_macro_rows", len(macro_df)),
+        "total_regional_rows": status.get("total_regional_rows", len(regional_df)),
         "revisions_recorded": status.get("revisions_recorded", len(revisions_list)),
         "target_ratings": ratings_order,
         "display_tenors": list(cfg.get("display_tenors", ["1Y", "3Y", "5Y"])),
@@ -243,6 +250,7 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
         "alerts": alerts,
         "thermometer_rows": _build_thermometer_rows(metrics_df, ratings_order),
         "curve_quality_report": status.get("curve_quality_report", []),
+        "v2_coverage": status.get("v2_coverage", {}),
         "revisions": revisions_list,
     }
     bootstrap_path = data_dir / "bootstrap.json"
@@ -379,9 +387,14 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
     series_path = data_dir / "series.json"
     _write_json(series_path, series_payload)
 
+    v2_payload = build_v2_analytics_bundle(metrics_df, wealth_df, macro_df, regional_df, cfg)
+    v2_path = data_dir / "v2_backtest.json"
+    _write_json(v2_path, v2_payload)
+
     return {
         "bootstrap": bootstrap_path,
         "series": series_path,
+        "v2_backtest": v2_path,
         "plotly_js": assets_dir / "plotly.min.js",
     }
 

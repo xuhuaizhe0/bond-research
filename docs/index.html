@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>中国城投债定价与信用利差研究系统 (V1.5)</title>
+  <title>中国城投债定价与信用利差研究系统 (V2.0-A)</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231e40af'/%3E%3Cpath d='M14 44 L26 30 L36 36 L50 18' stroke='%23ffffff' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
   <script src="./assets/plotly.min.js"></script>
@@ -30,12 +30,24 @@
           <span class="nav-num">03</span>
           <span class="nav-text">收益情景与久期测算</span>
         </button>
-        <button class="nav-item" data-page="events">
+        <button class="nav-item" data-page="backtest">
           <span class="nav-num">04</span>
+          <span class="nav-text">历史收益与分位回测</span>
+        </button>
+        <button class="nav-item" data-page="events">
+          <span class="nav-num">05</span>
           <span class="nav-text">六大历史事件复盘</span>
         </button>
+        <button class="nav-item" data-page="macro">
+          <span class="nav-num">06</span>
+          <span class="nav-text">宏观供需与财政驱动</span>
+        </button>
+        <button class="nav-item" data-page="regional">
+          <span class="nav-num">07</span>
+          <span class="nav-text">31省区域信用利差</span>
+        </button>
         <button class="nav-item" data-page="quality">
-          <span class="nav-num">05</span>
+          <span class="nav-num">08</span>
           <span class="nav-text">数据覆盖与质量台账</span>
         </button>
       </nav>
@@ -295,7 +307,56 @@
           </div>
         </section>
 
-        <!-- 04 历史事件复盘 -->
+        <!-- 04 历史收益与分位回测 -->
+        <section class="page-panel" id="page-backtest">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>中债财富指数真实历史收益与回撤对比（2015至今）</h2>
+                <p class="card-sub">基于 iFinD 真实中债信用债财富总指数与国开行债券财富指数日频序列，受顶部“时间范围”筛选联动。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">指数久期档位
+                  <select id="btPair">
+                    <option value="ALL" selected>信用总财富 vs 国开总财富</option>
+                    <option value="1-3Y">信用1-3年 vs 国开1-3年</option>
+                    <option value="3-5Y">信用3-5年 vs 国开3-5年</option>
+                  </select>
+                </label>
+                <label class="inline-label">入场分位参考评级
+                  <select id="btRating"></select>
+                </label>
+              </div>
+            </div>
+            <div class="kpi-grid kpi-grid-4" id="backtestKpis"></div>
+            <div class="chart-box mt-12" id="chartWealthNav"></div>
+            <div class="chart-box chart-sm" id="chartWealthDd"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>无前视偏差分位数条件持有收益回测（按买入日 3Y 分位分箱）</h2>
+                <p class="card-sub">严格按买入日 t 已知的近 3 年滚动分位数（&lt;10% / 10%-30% / 30%-70% / 70%-90% / &gt;90%）分箱，统计真实持有 H 天（1M/3M/6M/1Y）财富指数收益、相对国开超额收益与持有期内最大回撤。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">图表展示持有期
+                  <select id="btHorizon">
+                    <option value="1M">1个月 (21交易日)</option>
+                    <option value="3M">3个月 (63交易日)</option>
+                    <option value="6M" selected>6个月 (126交易日)</option>
+                    <option value="1Y">1年 (252交易日)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="note-banner" id="backtestSignalBanner"></div>
+            <div class="chart-box chart-sm" id="chartBacktestBuckets"></div>
+            <div class="table-wrap mt-12" id="backtestMatrixWrap"></div>
+          </div>
+        </section>
+
+        <!-- 05 历史事件复盘 -->
         <section class="page-panel" id="page-events">
           <div class="card">
             <div class="card-head">
@@ -333,7 +394,82 @@
           </div>
         </section>
 
-        <!-- 05 数据覆盖与质量台账 -->
+        <!-- 06 宏观供需与财政驱动 -->
+        <section class="page-panel" id="page-macro">
+          <div class="kpi-grid kpi-grid-4" id="macroKpis"></div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>宏观信用周期、财政收入与城投利差双轴对照</h2>
+                <p class="card-sub">将月度社融存量同比、M1 同比、公共财政收入累计同比及社融企业债券净融资与城投 3Y 信用利差月均值进行长周期对照。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">宏观因子
+                  <select id="mcIndicator">
+                    <option value="TSF_STOCK_YOY" selected>社融存量同比 (%)</option>
+                    <option value="M1_YOY">M1 同比 (%)</option>
+                    <option value="FISCAL_REV_YOY">全国公共财政收入累计同比 (%)</option>
+                    <option value="TSF_CORP_BOND">社融企业债券净融资 (亿元)</option>
+                    <option value="TSF_MONTHLY">社融规模增量当月值 (亿元)</option>
+                  </select>
+                </label>
+                <label class="inline-label">对照城投评级 (3Y)
+                  <select id="mcRating">
+                    <option value="AA(2)" selected>AA(2)</option>
+                    <option value="AA+">AA+</option>
+                    <option value="AAA">AAA</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="chart-box" id="chartMacroOverlay"></div>
+            <div class="chart-box chart-sm" id="chartMacroSupply"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>宏观与政策驱动因子台账（V2.0-A 已接入 &amp; V2.0-B 预留槽位）</h2>
+                <p class="card-sub">已自动化接入的 iFinD EDB / AkShare 指标与待接入指标清单，城投净融资/理财/土地出让待接入专用接口或手工模板后自动激活。</p>
+              </div>
+            </div>
+            <div class="table-wrap" id="macroCatalogWrap"></div>
+          </div>
+        </section>
+
+        <!-- 07 31省区域信用利差 -->
+        <section class="page-panel" id="page-regional">
+          <div class="card" id="regionalCard">
+            <div class="card-head">
+              <div>
+                <h2>31 省城投债区域信用利差、超额利差与离散度监控</h2>
+                <p class="card-sub">严格遵循“无真实数据不造假”原则：支持标准化 31 省简称归一、区域超额利差（省份 - 全国）及跨省标准差 / 四分位距离散度测算。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">评级
+                  <select id="rgRating">
+                    <option value="AAA">AAA</option>
+                    <option value="AA+" selected>AA+</option>
+                    <option value="AA">AA</option>
+                    <option value="AA(2)">AA(2)</option>
+                  </select>
+                </label>
+                <label class="inline-label">期限
+                  <select id="rgTenor">
+                    <option value="1Y">1Y</option>
+                    <option value="3Y" selected>3Y</option>
+                    <option value="5Y">5Y</option>
+                  </select>
+                </label>
+                <button type="button" class="btn btn-outline" id="btnDownloadRegionalTemplate">下载导入模板 CSV</button>
+              </div>
+            </div>
+            <div id="regionalBody"></div>
+          </div>
+        </section>
+
+        <!-- 08 数据覆盖与质量台账 -->
         <section class="page-panel" id="page-quality">
           <div class="kpi-grid kpi-grid-4" id="qualityKpis"></div>
 
@@ -345,6 +481,16 @@
               </div>
             </div>
             <div class="table-wrap" id="qualityTableWrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>V2.0-A 财富指数与宏观数据覆盖台账</h2>
+                <p class="card-sub">跟踪 iFinD 中债财富指数、社融/M1/财政宏观序列与 31 省区域导入数据的覆盖起止与状态。</p>
+              </div>
+            </div>
+            <div class="table-wrap" id="v2QualityTableWrap"></div>
           </div>
 
           <div class="card">

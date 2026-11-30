@@ -91,6 +91,9 @@ def test_bootstrap_overview_structure_events_quality(base_url: str) -> None:
     ql = _assert_strict_json(requests.get(f"{base_url}/api/quality", timeout=10))
     assert len(ql["curve_quality_report"]) == 9
 
+    v2 = _assert_strict_json(requests.get(f"{base_url}/api/v2_backtest", timeout=15))
+    assert "wealth_nav" in v2 and "macro" in v2 and "regional" in v2
+
 
 def test_scenario_endpoint_exact_math(base_url: str) -> None:
     resp = requests.post(

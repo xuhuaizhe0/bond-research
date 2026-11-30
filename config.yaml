@@ -165,3 +165,155 @@ paths:
   raw_dir: "data/raw"
   manual_import_dir: "data/manual_import"
   processed_dir: "data/processed"
+
+wealth_indices:
+  CREDIT_ALL:
+    code: "CBA02701.CB"
+    name: "中债信用债总财富指数"
+    group: "credit"
+    tenor: "ALL"
+  CREDIT_1_3Y:
+    code: "CBA02721.CB"
+    name: "中债信用债1-3年财富指数"
+    group: "credit"
+    tenor: "1-3Y"
+  CREDIT_3_5Y:
+    code: "CBA02731.CB"
+    name: "中债信用债3-5年财富指数"
+    group: "credit"
+    tenor: "3-5Y"
+  CREDIT_5_7Y:
+    code: "CBA02741.CB"
+    name: "中债信用债5-7年财富指数"
+    group: "credit"
+    tenor: "5-7Y"
+  CDB_ALL:
+    code: "CBA02501.CB"
+    name: "中债国开债总财富指数"
+    group: "cdb"
+    tenor: "ALL"
+  CDB_1_3Y:
+    code: "CBA02521.CB"
+    name: "中债国开债1-3年财富指数"
+    group: "cdb"
+    tenor: "1-3Y"
+  CDB_3_5Y:
+    code: "CBA02531.CB"
+    name: "中债国开债3-5年财富指数"
+    group: "cdb"
+    tenor: "3-5Y"
+  CORP_AAA_ALL:
+    code: "CBA04201.CB"
+    name: "中债企业债AAA总财富指数"
+    group: "credit"
+    tenor: "ALL"
+  LGB_ALL:
+    code: "CBA04401.CB"
+    name: "中债地方政府债总财富指数"
+    group: "local_gov"
+    tenor: "ALL"
+
+macro_indicators:
+  TSF_MONTHLY:
+    name: "社融规模增量(当月)"
+    unit: "亿元"
+    category: "信用供给"
+    source: "ifind_edb"
+    ifind_edb: "M004891015"
+  TSF_STOCK_YOY:
+    name: "社融存量同比"
+    unit: "%"
+    category: "信用供给"
+    source: "ifind_edb"
+    ifind_edb: "M004891021"
+  M1_YOY:
+    name: "M1同比"
+    unit: "%"
+    category: "货币流动性"
+    source: "ifind_edb"
+    ifind_edb: "M001625224"
+  FISCAL_REV_YOY:
+    name: "全国公共财政收入累计同比"
+    unit: "%"
+    category: "地方财政"
+    source: "akshare"
+    akshare_func: "macro_china_czsr"
+  TSF_CORP_BOND:
+    name: "社融企业债券净融资(月度)"
+    unit: "亿元"
+    category: "信用供给"
+    source: "akshare"
+    akshare_func: "macro_china_shrzgm"
+  LGFV_NET_FINANCING:
+    name: "城投债净融资(V2.0-B待接)"
+    unit: "亿元"
+    category: "城投供给"
+    source: "placeholder"
+    ifind_edb: ""
+  WMP_SCALE:
+    name: "银行理财存续规模(V2.0-B待接)"
+    unit: "万亿元"
+    category: "机构配置"
+    source: "placeholder"
+    ifind_edb: ""
+  BOND_FUND_SCALE:
+    name: "债券型基金规模(V2.0-B待接)"
+    unit: "亿元"
+    category: "机构配置"
+    source: "placeholder"
+    ifind_edb: ""
+  LAND_SALES_YOY:
+    name: "土地出让收入同比(V2.0-B待接)"
+    unit: "%"
+    category: "地方财政"
+    source: "placeholder"
+    ifind_edb: ""
+  SPECIAL_REFINANCE_BOND:
+    name: "特殊再融资债发行(V2.0-B待接)"
+    unit: "亿元"
+    category: "化债进度"
+    source: "placeholder"
+    ifind_edb: ""
+
+regional:
+  supported_ratings:
+    - "AAA"
+    - "AA+"
+    - "AA"
+    - "AA(2)"
+  supported_tenors:
+    - 1
+    - 3
+    - 5
+  provinces:
+    - "北京"
+    - "天津"
+    - "河北"
+    - "山西"
+    - "内蒙古"
+    - "辽宁"
+    - "吉林"
+    - "黑龙江"
+    - "上海"
+    - "江苏"
+    - "浙江"
+    - "安徽"
+    - "福建"
+    - "江西"
+    - "山东"
+    - "河南"
+    - "湖北"
+    - "湖南"
+    - "广东"
+    - "广西"
+    - "海南"
+    - "重庆"
+    - "四川"
+    - "贵州"
+    - "云南"
+    - "西藏"
+    - "陕西"
+    - "甘肃"
+    - "青海"
+    - "宁夏"
+    - "新疆"

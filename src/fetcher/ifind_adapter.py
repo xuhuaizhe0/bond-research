@@ -118,6 +118,169 @@ class IFinDAdapter(BaseYieldAdapter):
 
         return pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame()
 
+    def _fetch_hq_batches(self, codes: Sequence[str], start_date: str, end_date: str, indicator: str = "close") -> pd.DataFrame:
+        """Log into iFinD, fetch daily THS_HQ rows in batches, and always log out."""
+        if not codes:
+            return pd.DataFrame()
+        try:
+            from iFinDPy import THS_HQ, THS_iFinDLogin, THS_iFinDLogout
+        except ImportError as exc:
+            raise RuntimeError("iFinDPy is not installed in the active Python interpreter") from exc
+
+        user, password = load_ifind_credentials(self.ifind_cfg.get("credential_file"))
+        login_code = THS_iFinDLogin(user, password)
+        if login_code not in (0, -201):
+            raise RuntimeError(f"iFinD login failed with errorcode={login_code}")
+
+        chunks: list[pd.DataFrame] = []
+        try:
+            for offset in range(0, len(codes), self.batch_size):
+                batch_codes = list(codes[offset : offset + self.batch_size])
+                joined = ",".join(batch_codes)
+                last_err: Exception | None = None
+                res = None
+                for attempt in range(self.max_retries):
+                    res = THS_HQ(joined, indicator, "Interval:D", start_date, end_date)
+                    err_code = getattr(res, "errorcode", None)
+                    if err_code == 0:
+                        break
+                    last_err = RuntimeError(f"THS_HQ failed: errorcode={err_code}, errmsg={getattr(res, 'errmsg', '')}")
+                    if attempt + 1 < self.max_retries:
+                        time.sleep(self.backoff_base ** attempt)
+                else:
+                    raise last_err or RuntimeError("THS_HQ failed")
+
+                raw = getattr(res, "data", None)
+                if raw is None or raw.empty:
+                    continue
+                df = raw.copy()
+                if "thscode" not in df.columns and len(batch_codes) == 1:
+                    df["thscode"] = batch_codes[0]
+                chunks.append(df)
+        finally:
+            try:
+                THS_iFinDLogout()
+            except Exception:
+                pass
+
+        return pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame()
+
+    def fetch_wealth_indices(
+        self,
+        index_keys: Sequence[str] | None,
+        start_date: str,
+        end_date: str,
+    ) -> pd.DataFrame:
+        """Fetch daily ChinaBond wealth index close values via iFinD THS_HQ."""
+        empty = pd.DataFrame({
+            "date": pd.Series(dtype="object"),
+            "index_key": pd.Series(dtype="object"),
+            "code": pd.Series(dtype="object"),
+            "name": pd.Series(dtype="object"),
+            "close": pd.Series(dtype="float64"),
+            "source": pd.Series(dtype="object"),
+        })
+        if not self.enabled:
+            return empty
+
+        idx_cfg = self.config.get("wealth_indices", {}) or {}
+        targets = list(index_keys) if index_keys is not None else list(idx_cfg.keys())
+        code_to_meta: dict[str, tuple[str, str]] = {}
+        for ik in targets:
+            meta = idx_cfg.get(ik, {}) or {}
+            code = str(meta.get("code", "")).strip()
+            if code:
+                code_to_meta[code] = (ik, str(meta.get("name", ik)))
+        if not code_to_meta:
+            return empty
+
+        raw_df = self._fetch_hq_batches(list(code_to_meta.keys()), start_date, end_date, indicator="close")
+        if raw_df.empty or "thscode" not in raw_df.columns or "close" not in raw_df.columns:
+            return empty
+
+        df = raw_df.copy()
+        df["code"] = df["thscode"].astype(str).str.strip()
+        df = df[df["code"].isin(code_to_meta.keys())].copy()
+        if df.empty:
+            return empty
+
+        df["index_key"] = df["code"].map(lambda c: code_to_meta[c][0])
+        df["name"] = df["code"].map(lambda c: code_to_meta[c][1])
+        df["date"] = pd.to_datetime(df["time"], errors="coerce").dt.strftime("%Y-%m-%d")
+        df["close"] = pd.to_numeric(df["close"], errors="coerce")
+        df["source"] = "ifind_hq"
+        df = df.dropna(subset=["date", "index_key", "close"])
+        if df.empty:
+            return empty
+
+        return (
+            df[["date", "index_key", "code", "name", "close", "source"]]
+            .drop_duplicates(subset=["date", "index_key"], keep="last")
+            .sort_values(["date", "index_key"])
+            .reset_index(drop=True)
+        )
+
+    def fetch_macro_edb(
+        self,
+        indicator_keys: Sequence[str] | None,
+        start_date: str,
+        end_date: str,
+    ) -> pd.DataFrame:
+        """Fetch configured macro indicators via iFinD THS_EDB."""
+        empty = pd.DataFrame({
+            "date": pd.Series(dtype="object"),
+            "month": pd.Series(dtype="object"),
+            "indicator_key": pd.Series(dtype="object"),
+            "name": pd.Series(dtype="object"),
+            "unit": pd.Series(dtype="object"),
+            "category": pd.Series(dtype="object"),
+            "value": pd.Series(dtype="float64"),
+            "source": pd.Series(dtype="object"),
+        })
+        if not self.enabled:
+            return empty
+
+        macro_cfg = self.config.get("macro_indicators", {}) or {}
+        targets = list(indicator_keys) if indicator_keys is not None else list(macro_cfg.keys())
+        code_to_meta: dict[str, tuple[str, dict[str, Any]]] = {}
+        for key in targets:
+            meta = macro_cfg.get(key, {}) or {}
+            code = str(meta.get("ifind_edb", "")).strip()
+            if code:
+                code_to_meta[code] = (key, meta)
+        if not code_to_meta:
+            return empty
+
+        raw_df = self._fetch_edb_batches(list(code_to_meta.keys()), start_date, end_date)
+        if raw_df.empty:
+            return empty
+
+        df = raw_df.copy()
+        df["edb_code"] = df["id"].astype(str).str.strip()
+        df = df[df["edb_code"].isin(code_to_meta.keys())].copy()
+        if df.empty:
+            return empty
+
+        dt = pd.to_datetime(df["time"], errors="coerce")
+        df["date"] = dt.dt.strftime("%Y-%m-%d")
+        df["month"] = dt.dt.strftime("%Y-%m")
+        df["indicator_key"] = df["edb_code"].map(lambda c: code_to_meta[c][0])
+        df["name"] = df["edb_code"].map(lambda c: str(code_to_meta[c][1].get("name", code_to_meta[c][0])))
+        df["unit"] = df["edb_code"].map(lambda c: str(code_to_meta[c][1].get("unit", "")))
+        df["category"] = df["edb_code"].map(lambda c: str(code_to_meta[c][1].get("category", "")))
+        df["value"] = pd.to_numeric(df["value"], errors="coerce")
+        df["source"] = "ifind_edb"
+        df = df.dropna(subset=["date", "indicator_key", "value"])
+        if df.empty:
+            return empty
+
+        return (
+            df[["date", "month", "indicator_key", "name", "unit", "category", "value", "source"]]
+            .drop_duplicates(subset=["month", "indicator_key"], keep="last")
+            .sort_values(["month", "indicator_key"])
+            .reset_index(drop=True)
+        )
+
     def fetch(
         self,
         curve_keys: Sequence[str],

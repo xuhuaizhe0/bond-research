@@ -684,6 +684,46 @@ table.fin-table tbody tr:hover {
   color: var(--text-muted);
 }
 
+.mt-12 {
+  margin-top: 12px;
+}
+
+.empty-guide {
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  padding: 16px 18px;
+}
+
+.empty-guide h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  color: var(--text-main);
+}
+
+.empty-guide ol {
+  margin: 8px 0 12px 18px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.65;
+}
+
+.chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.prov-chip {
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
 @media (max-width: 1180px) {
   .kpi-grid,
   .kpi-grid-5 {

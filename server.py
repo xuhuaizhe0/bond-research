@@ -42,6 +42,7 @@ from src.calculator.spreads import (
     pick_primary_rating_spread,
     resolve_pct_column,
 )
+from src.calculator.v2_bundle import build_v2_analytics_bundle
 from src.config import load_config, resolve_paths
 from src.fetcher.manager import YieldDataManager
 from src.visualizer.charts import (
@@ -120,6 +121,9 @@ class DataStore:
         self._metrics_df: pd.DataFrame = pd.DataFrame()
         self._funding_df: pd.DataFrame = pd.DataFrame()
         self._revision_df: pd.DataFrame = pd.DataFrame()
+        self._wealth_df: pd.DataFrame = pd.DataFrame()
+        self._macro_df: pd.DataFrame = pd.DataFrame()
+        self._regional_df: pd.DataFrame = pd.DataFrame()
         self._status: dict[str, Any] = {}
         self.reload(force=True)
 
@@ -142,6 +146,9 @@ class DataStore:
             self._metrics_df = mgr.load_spread_metrics()
             self._funding_df = mgr.load_funding_rates()
             self._revision_df = mgr.load_revision_log()
+            self._wealth_df = mgr.load_wealth_indices()
+            self._macro_df = mgr.load_macro_drivers()
+            self._regional_df = mgr.load_regional_spreads()
             self._status = mgr.load_status()
             self._last_marker = marker
 
@@ -149,6 +156,11 @@ class DataStore:
         self.reload(force=False)
         with self._lock:
             return self._config, self._metrics_df, self._funding_df, self._revision_df, self._status
+
+    def snapshot_v2(self) -> tuple[dict[str, Any], pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        self.reload(force=False)
+        with self._lock:
+            return self._config, self._metrics_df, self._wealth_df, self._macro_df, self._regional_df
 
 
 class UpdateRunner:
@@ -292,6 +304,7 @@ def create_app(config_path: Path | None = None) -> Starlette:
                 "matched_points": xc.get("matched_points"),
             },
             "total_metric_rows": status.get("total_metric_rows", len(metrics_df)),
+            "v2_coverage": status.get("v2_coverage", {}),
             "alerts": alerts,
         }
         return _json_response(payload)
@@ -541,12 +554,21 @@ def create_app(config_path: Path | None = None) -> Starlette:
             "total_yield_rows": status.get("total_yield_rows", 0),
             "total_funding_rows": status.get("total_funding_rows", 0),
             "total_metric_rows": status.get("total_metric_rows", 0),
+            "total_wealth_rows": status.get("total_wealth_rows", 0),
+            "total_macro_rows": status.get("total_macro_rows", 0),
+            "total_regional_rows": status.get("total_regional_rows", 0),
             "revisions_recorded": status.get("revisions_recorded", 0),
             "ifind_cross_check": status.get("ifind_cross_check", {}),
             "adapter_errors": status.get("adapter_errors", {}),
             "curve_quality_report": status.get("curve_quality_report", []),
+            "v2_coverage": status.get("v2_coverage", {}),
             "revisions": rev_records,
         })
+
+    async def api_v2_backtest(request: Request) -> Response:
+        cfg, metrics_df, wealth_df, macro_df, regional_df = store.snapshot_v2()
+        bundle = build_v2_analytics_bundle(metrics_df, wealth_df, macro_df, regional_df, cfg)
+        return _json_response(bundle)
 
     async def api_update(request: Request) -> Response:
         try:
@@ -627,6 +649,7 @@ def create_app(config_path: Path | None = None) -> Starlette:
         Route("/api/structure", api_structure),
         Route("/api/scenario", api_scenario, methods=["POST"]),
         Route("/api/events", api_events),
+        Route("/api/v2_backtest", api_v2_backtest),
         Route("/api/quality", api_quality),
         Route("/api/update", api_update, methods=["POST"]),
         Route("/api/update/status", api_update_status),

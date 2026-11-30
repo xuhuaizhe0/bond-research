@@ -18,7 +18,9 @@ from .akshare_adapter import AkShareAdapter
 from .base import coalesce_yield_frames, empty_yield_frame, upsert_yield_frames
 from .chinabond_adapter import ChinaBondAdapter
 from .ifind_adapter import IFinDAdapter
+from .macro_adapter import MacroDriverAdapter, empty_macro_frame
 from .manual_adapter import ManualImportAdapter
+from .regional_adapter import RegionalSpreadAdapter, empty_regional_frame
 
 REVISION_COLUMNS = [
     "revised_at",
@@ -58,18 +60,24 @@ class YieldDataManager:
         chinabond_adapter: ChinaBondAdapter | None = None,
         akshare_adapter: AkShareAdapter | None = None,
         manual_adapter: ManualImportAdapter | None = None,
+        macro_adapter: MacroDriverAdapter | None = None,
+        regional_adapter: RegionalSpreadAdapter | None = None,
     ) -> None:
         self.config = config or load_config()
         self.paths = paths or resolve_paths(self.config)
         self.paths.raw_dir.mkdir(parents=True, exist_ok=True)
         self.paths.chinabond_raw_dir.mkdir(parents=True, exist_ok=True)
         self.paths.manual_import_dir.mkdir(parents=True, exist_ok=True)
+        self.paths.regional_import_dir.mkdir(parents=True, exist_ok=True)
+        self.paths.macro_import_dir.mkdir(parents=True, exist_ok=True)
         self.paths.processed_dir.mkdir(parents=True, exist_ok=True)
 
         self.ifind = ifind_adapter or IFinDAdapter(self.config)
         self.chinabond = chinabond_adapter or ChinaBondAdapter(self.config, self.paths.chinabond_raw_dir)
         self.akshare = akshare_adapter or AkShareAdapter(self.config)
         self.manual = manual_adapter or ManualImportAdapter(self.config, self.paths.manual_import_dir)
+        self.macro = macro_adapter or MacroDriverAdapter(self.config, self.ifind, self.paths.macro_import_dir)
+        self.regional = regional_adapter or RegionalSpreadAdapter(self.paths.regional_import_dir)
 
     def load_yield_curves(self) -> pd.DataFrame:
         if self.paths.yield_curves_file.exists():
@@ -90,6 +98,28 @@ class YieldDataManager:
         if self.paths.revision_log_file.exists():
             return pd.read_parquet(self.paths.revision_log_file)
         return _empty_revision_frame()
+
+    def load_wealth_indices(self) -> pd.DataFrame:
+        if self.paths.wealth_indices_file.exists():
+            return pd.read_parquet(self.paths.wealth_indices_file)
+        return pd.DataFrame({
+            "date": pd.Series(dtype="object"),
+            "index_key": pd.Series(dtype="object"),
+            "code": pd.Series(dtype="object"),
+            "name": pd.Series(dtype="object"),
+            "close": pd.Series(dtype="float64"),
+            "source": pd.Series(dtype="object"),
+        })
+
+    def load_macro_drivers(self) -> pd.DataFrame:
+        if self.paths.macro_drivers_file.exists():
+            return pd.read_parquet(self.paths.macro_drivers_file)
+        return empty_macro_frame()
+
+    def load_regional_spreads(self) -> pd.DataFrame:
+        if self.paths.regional_spreads_file.exists():
+            return pd.read_parquet(self.paths.regional_spreads_file)
+        return empty_regional_frame()
 
     def load_status(self) -> dict[str, Any]:
         if self.paths.status_file.exists():
@@ -382,6 +412,154 @@ class YieldDataManager:
 
         return report
 
+    def _update_wealth_indices(
+        self,
+        *,
+        mode: str,
+        source: str,
+        start_date: str | None,
+        end_date: str | None,
+    ) -> tuple[pd.DataFrame, str | None]:
+        existing = self.load_wealth_indices()
+        wealth_cfg = self.config.get("wealth_indices", {}) or {}
+        index_keys = list(wealth_cfg.keys())
+        if not index_keys or source in ("chinabond", "akshare", "manual"):
+            return existing, None
+
+        cfg_start = start_date or str(self.config.get("start_date", "2015-01-01"))
+        eff_end = end_date or date.today().isoformat()
+        lookback = int(self.config.get("incremental_lookback_days", 5))
+
+        if mode == "full" or existing.empty or not set(index_keys).issubset(set(existing["index_key"].unique())):
+            w_start = cfg_start
+        else:
+            min_max = min(existing.groupby("index_key")["date"].max().to_dict().values())
+            back_dt = (pd.to_datetime(min_max).date() - timedelta(days=lookback)).isoformat()
+            w_start = min(eff_end, max(cfg_start, back_dt))
+
+        try:
+            incoming = self.ifind.fetch_wealth_indices(index_keys, w_start, eff_end)
+        except Exception as exc:
+            return existing, str(exc)
+
+        if incoming.empty:
+            return existing, None
+
+        combined = pd.concat([existing, incoming], ignore_index=True) if not existing.empty else incoming
+        combined = (
+            combined.drop_duplicates(subset=["date", "index_key"], keep="last")
+            .sort_values(["date", "index_key"])
+            .reset_index(drop=True)
+        )
+        self._write_parquet(combined, self.paths.wealth_indices_file)
+        return combined, None
+
+    def _update_macro_drivers(
+        self,
+        *,
+        mode: str,
+        source: str,
+        start_date: str | None,
+        end_date: str | None,
+    ) -> tuple[pd.DataFrame, list[str]]:
+        existing = self.load_macro_drivers()
+        macro_cfg = self.config.get("macro_indicators", {}) or {}
+        if not macro_cfg:
+            return existing, []
+        if source in ("chinabond",):
+            return existing, []
+
+        cfg_start = start_date or str(self.config.get("start_date", "2015-01-01"))
+        eff_end = end_date or date.today().isoformat()
+
+        if source == "manual":
+            incoming = self.macro.load_manual_macro()
+            notes: list[str] = []
+        else:
+            m_start = cfg_start if mode == "full" or existing.empty else max(cfg_start, (date.today() - timedelta(days=180)).isoformat())
+            incoming, notes = self.macro.fetch_all(m_start, eff_end)
+
+        if incoming.empty:
+            return existing, notes
+
+        combined = pd.concat([existing, incoming], ignore_index=True) if not existing.empty else incoming
+        combined = (
+            combined.drop_duplicates(subset=["month", "indicator_key"], keep="last")
+            .sort_values(["month", "indicator_key"])
+            .reset_index(drop=True)
+        )
+        self._write_parquet(combined, self.paths.macro_drivers_file)
+        return combined, notes
+
+    def _update_regional_spreads(self) -> tuple[pd.DataFrame, list[str]]:
+        df, notes = self.regional.load_all()
+        if not df.empty:
+            self._write_parquet(df, self.paths.regional_spreads_file)
+        elif self.paths.regional_spreads_file.exists():
+            # Keep empty parquet synced if user deleted manual files
+            self._write_parquet(df, self.paths.regional_spreads_file)
+        return df, notes
+
+    def _build_v2_coverage(
+        self,
+        wealth_df: pd.DataFrame,
+        macro_df: pd.DataFrame,
+        regional_df: pd.DataFrame,
+        updated_at: str,
+    ) -> dict[str, Any]:
+        wealth_cfg = self.config.get("wealth_indices", {}) or {}
+        macro_cfg = self.config.get("macro_indicators", {}) or {}
+
+        wealth_rows = []
+        for ik, meta in wealth_cfg.items():
+            sub = wealth_df[wealth_df["index_key"] == ik] if not wealth_df.empty else pd.DataFrame()
+            wealth_rows.append({
+                "key": ik,
+                "name": meta.get("name", ik),
+                "code": meta.get("code", ""),
+                "rows": int(len(sub)),
+                "earliest_date": str(sub["date"].min()) if not sub.empty else None,
+                "latest_date": str(sub["date"].max()) if not sub.empty else None,
+                "status": "正常" if not sub.empty else "未接入",
+                "updated_at": updated_at,
+            })
+
+        macro_rows = []
+        for mk, meta in macro_cfg.items():
+            sub = macro_df[macro_df["indicator_key"] == mk] if not macro_df.empty else pd.DataFrame()
+            if not sub.empty:
+                st = "正常"
+            elif meta.get("source") == "placeholder":
+                st = "V2.0-B待接"
+            else:
+                st = "未接入"
+            macro_rows.append({
+                "key": mk,
+                "name": meta.get("name", mk),
+                "category": meta.get("category", ""),
+                "unit": meta.get("unit", ""),
+                "source_type": meta.get("source", ""),
+                "rows": int(len(sub)),
+                "earliest_month": str(sub["month"].min()) if not sub.empty else None,
+                "latest_month": str(sub["month"].max()) if not sub.empty else None,
+                "status": st,
+                "updated_at": updated_at,
+            })
+
+        reg_provinces = int(regional_df["province"].nunique()) if not regional_df.empty else 0
+        return {
+            "wealth_indices": wealth_rows,
+            "macro_indicators": macro_rows,
+            "regional": {
+                "has_data": not regional_df.empty,
+                "rows": int(len(regional_df)),
+                "provinces_covered": reg_provinces,
+                "earliest_date": str(regional_df["date"].min()) if not regional_df.empty else None,
+                "latest_date": str(regional_df["date"].max()) if not regional_df.empty else None,
+                "import_dir": str(self.paths.regional_import_dir),
+            },
+        }
+
     def update(
         self,
         *,
@@ -442,6 +620,28 @@ class YieldDataManager:
         if funding_err:
             adapter_errors["ifind_funding"] = funding_err
 
+        wealth_df, wealth_err = self._update_wealth_indices(
+            mode=mode,
+            source=source,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        if wealth_err:
+            adapter_errors["ifind_wealth"] = wealth_err
+
+        macro_df, macro_notes = self._update_macro_drivers(
+            mode=mode,
+            source=source,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        if macro_notes:
+            adapter_errors["macro_notes"] = "; ".join(macro_notes)
+
+        regional_df, regional_notes = self._update_regional_spreads()
+        if regional_notes:
+            adapter_errors["regional_notes"] = "; ".join(regional_notes)
+
         cross_check: dict[str, Any] = {"status": "skipped"}
         if run_ifind_crosscheck and source in ("auto", "chinabond"):
             try:
@@ -458,6 +658,7 @@ class YieldDataManager:
 
         metrics_df = compute_all_spreads(merged_df, self.config, funding_df=funding_df)
         quality_report = self._build_quality_report(merged_df, funding_df, curve_keys, now_ts)
+        v2_coverage = self._build_v2_coverage(wealth_df, macro_df, regional_df, now_ts)
 
         curve_sources = (
             merged_df.sort_values("date")
@@ -489,14 +690,20 @@ class YieldDataManager:
             "total_yield_rows": int(len(merged_df)),
             "total_funding_rows": int(len(funding_df)),
             "total_metric_rows": int(len(metrics_df)),
+            "total_wealth_rows": int(len(wealth_df)),
+            "total_macro_rows": int(len(macro_df)),
+            "total_regional_rows": int(len(regional_df)),
             "incoming_rows": int(len(incoming_df)),
             "revisions_recorded": revisions_count,
             "active_sources": sorted(
                 set(merged_df["source"].unique().tolist())
                 | (set(funding_df["source"].unique().tolist()) if not funding_df.empty else set())
+                | (set(wealth_df["source"].unique().tolist()) if not wealth_df.empty else set())
+                | (set(macro_df["source"].unique().tolist()) if not macro_df.empty else set())
             ),
             "curve_coverage": curve_date_ranges,
             "curve_quality_report": quality_report,
+            "v2_coverage": v2_coverage,
             "ifind_cross_check": cross_check,
             "adapter_errors": adapter_errors,
         }

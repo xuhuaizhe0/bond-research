@@ -20,10 +20,15 @@ class AppPaths:
     raw_dir: Path
     chinabond_raw_dir: Path
     manual_import_dir: Path
+    regional_import_dir: Path
+    macro_import_dir: Path
     processed_dir: Path
     yield_curves_file: Path
     funding_rates_file: Path
     spread_metrics_file: Path
+    wealth_indices_file: Path
+    macro_drivers_file: Path
+    regional_spreads_file: Path
     revision_log_file: Path
     status_file: Path
     latest_report_file: Path
@@ -51,10 +56,15 @@ def resolve_paths(config: dict[str, Any], root: Path | None = None) -> AppPaths:
         raw_dir=raw_dir,
         chinabond_raw_dir=raw_dir / "chinabond",
         manual_import_dir=manual_dir,
+        regional_import_dir=manual_dir / "regional",
+        macro_import_dir=manual_dir / "macro",
         processed_dir=processed_dir,
         yield_curves_file=processed_dir / "yield_curves.parquet",
         funding_rates_file=processed_dir / "funding_rates.parquet",
         spread_metrics_file=processed_dir / "spread_metrics.parquet",
+        wealth_indices_file=processed_dir / "wealth_indices.parquet",
+        macro_drivers_file=processed_dir / "macro_drivers.parquet",
+        regional_spreads_file=processed_dir / "regional_spreads.parquet",
         revision_log_file=processed_dir / "revision_log.parquet",
         status_file=processed_dir / "update_status.json",
         latest_report_file=processed_dir / "latest_report.html",
