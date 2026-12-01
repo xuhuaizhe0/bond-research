@@ -121,6 +121,19 @@ class YieldDataManager:
             return pd.read_parquet(self.paths.regional_spreads_file)
         return empty_regional_frame()
 
+    def load_city_spreads(self) -> pd.DataFrame:
+        if self.paths.city_spreads_file.exists():
+            return pd.read_parquet(self.paths.city_spreads_file)
+        return pd.DataFrame({
+            "date": pd.Series(dtype="object"),
+            "province": pd.Series(dtype="object"),
+            "city": pd.Series(dtype="object"),
+            "method": pd.Series(dtype="object"),
+            "edb_code": pd.Series(dtype="object"),
+            "spread_bp": pd.Series(dtype="float64"),
+            "source": pd.Series(dtype="object"),
+        })
+
     def load_status(self) -> dict[str, Any]:
         if self.paths.status_file.exists():
             try:
@@ -552,12 +565,65 @@ class YieldDataManager:
             self._write_parquet(combined, self.paths.regional_spreads_file)
         return combined, notes
 
+    def _update_city_spreads(
+        self,
+        *,
+        mode: str = "incremental",
+        source: str = "auto",
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> tuple[pd.DataFrame, str | None]:
+        existing = self.load_city_spreads()
+        ranges_cfg = (self.config.get("regional", {}) or {}).get("ifind_city_edb_ranges", {}) or {}
+        if not ranges_cfg or source in ("chinabond", "akshare", "manual") or not self.ifind.enabled:
+            return existing, None
+
+        cfg_start = start_date or str(self.config.get("start_date", "2015-01-01"))
+        eff_end = end_date or date.today().isoformat()
+        lookback = int(self.config.get("incremental_lookback_days", 5))
+
+        active_codes: dict[str, list[str]] | None = None
+        if mode == "full" or existing.empty:
+            c_start = cfg_start
+        else:
+            max_dt = str(existing["date"].max())
+            back_dt = (pd.to_datetime(max_dt).date() - timedelta(days=lookback)).isoformat()
+            c_start = min(eff_end, max(cfg_start, back_dt))
+            if "edb_code" in existing.columns and "method" in existing.columns:
+                active_codes = {
+                    str(m): sorted(grp["edb_code"].dropna().astype(str).unique().tolist())
+                    for m, grp in existing.groupby("method")
+                }
+
+        try:
+            incoming = self.ifind.fetch_city_credit_spreads(
+                None,
+                c_start,
+                eff_end,
+                active_codes_by_method=active_codes,
+            )
+        except Exception as exc:
+            return existing, str(exc)
+
+        if incoming.empty:
+            return existing, None
+
+        combined = pd.concat([existing, incoming], ignore_index=True) if not existing.empty else incoming
+        combined = (
+            combined.drop_duplicates(subset=["date", "province", "city", "method"], keep="last")
+            .sort_values(["date", "method", "province", "city"])
+            .reset_index(drop=True)
+        )
+        self._write_parquet(combined, self.paths.city_spreads_file)
+        return combined, None
+
     def _build_v2_coverage(
         self,
         wealth_df: pd.DataFrame,
         macro_df: pd.DataFrame,
         regional_df: pd.DataFrame,
         updated_at: str,
+        city_df: pd.DataFrame | None = None,
     ) -> dict[str, Any]:
         wealth_cfg = self.config.get("wealth_indices", {}) or {}
         macro_cfg = self.config.get("macro_indicators", {}) or {}
@@ -613,6 +679,14 @@ class YieldDataManager:
                 "earliest_date": str(regional_df["date"].min()) if not regional_df.empty else None,
                 "latest_date": str(regional_df["date"].max()) if not regional_df.empty else None,
                 "import_dir": str(self.paths.regional_import_dir),
+            },
+            "city": {
+                "has_data": city_df is not None and not city_df.empty,
+                "rows": int(len(city_df)) if city_df is not None else 0,
+                "cities_covered": int(city_df[["province", "city"]].drop_duplicates().shape[0]) if city_df is not None and not city_df.empty else 0,
+                "provinces_covered": int(city_df["province"].nunique()) if city_df is not None and not city_df.empty else 0,
+                "earliest_date": str(city_df["date"].min()) if city_df is not None and not city_df.empty else None,
+                "latest_date": str(city_df["date"].max()) if city_df is not None and not city_df.empty else None,
             },
         }
 
@@ -703,6 +777,15 @@ class YieldDataManager:
         if regional_notes:
             adapter_errors["regional_notes"] = "; ".join(regional_notes)
 
+        city_df, city_err = self._update_city_spreads(
+            mode=mode,
+            source=source,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        if city_err:
+            adapter_errors["ifind_city"] = city_err
+
         cross_check: dict[str, Any] = {"status": "skipped"}
         if run_ifind_crosscheck and source in ("auto", "chinabond"):
             try:
@@ -719,7 +802,7 @@ class YieldDataManager:
 
         metrics_df = compute_all_spreads(merged_df, self.config, funding_df=funding_df)
         quality_report = self._build_quality_report(merged_df, funding_df, curve_keys, now_ts)
-        v2_coverage = self._build_v2_coverage(wealth_df, macro_df, regional_df, now_ts)
+        v2_coverage = self._build_v2_coverage(wealth_df, macro_df, regional_df, now_ts, city_df=city_df)
         alerts_cfg = self.config.get("alerts", {}) or {}
         regime_cfg = self.config.get("percentile_regimes", {}) or {}
         funding_percentiles = compute_funding_percentiles(
@@ -767,6 +850,7 @@ class YieldDataManager:
             "total_wealth_rows": int(len(wealth_df)),
             "total_macro_rows": int(len(macro_df)),
             "total_regional_rows": int(len(regional_df)),
+            "total_city_rows": int(len(city_df)),
             "incoming_rows": int(len(incoming_df)),
             "revisions_recorded": revisions_count,
             "active_sources": sorted(

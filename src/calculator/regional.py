@@ -208,3 +208,202 @@ def compute_regional_analytics(
         },
         "summary": summary,
     }
+
+
+def build_city_spreads_bundle(
+    city_df: pd.DataFrame,
+    yield_df: pd.DataFrame | None = None,
+) -> dict[str, Any]:
+    """Build 200+ prefecture-level city spread rankings, history & reference YTM benchmark curves."""
+    if city_df is None or city_df.empty:
+        return {
+            "has_data": False,
+            "methods": [],
+            "default_method": "",
+            "latest_date": None,
+            "cities_covered": 0,
+            "provinces": [],
+            "latest_benchmarks": {},
+            "weekly_benchmarks": {"dates": [], "CGB": {}, "CDB": {}},
+            "by_method": {},
+        }
+
+    work = city_df.dropna(subset=["date", "province", "city", "method", "spread_bp"]).copy()
+    work["date"] = pd.to_datetime(work["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    work["spread_bp"] = pd.to_numeric(work["spread_bp"], errors="coerce")
+    work = work.dropna(subset=["date", "spread_bp"]).sort_values(["date", "method", "province", "city"])
+    if work.empty:
+        return {
+            "has_data": False,
+            "methods": [],
+            "default_method": "",
+            "latest_date": None,
+            "cities_covered": 0,
+            "provinces": [],
+            "latest_benchmarks": {},
+            "weekly_benchmarks": {"dates": [], "CGB": {}, "CDB": {}},
+            "by_method": {},
+        }
+
+    all_dates_sorted = sorted(work["date"].unique().tolist())
+    weekly_dates = _downsample_weekly_dates(all_dates_sorted)
+    global_latest = all_dates_sorted[-1]
+
+    # Build reference CGB / CDB yields (1Y, 2Y, 3Y, 5Y) for spread + benchmark -> estimated YTM
+    bench_tenors = ("1Y", "2Y", "3Y", "5Y")
+    latest_benchmarks: dict[str, Any] = {"CGB": {}, "CDB": {}, "date": None}
+    weekly_benchmarks: dict[str, Any] = {"dates": weekly_dates, "CGB": {}, "CDB": {}}
+
+    if yield_df is not None and not yield_df.empty:
+        y_sub = yield_df[
+            yield_df["curve_key"].isin(["CGB", "CDB"])
+            & yield_df["tenor"].isin(list(bench_tenors))
+        ].copy()
+        y_sub["date"] = pd.to_datetime(y_sub["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        y_sub["yield_pct"] = pd.to_numeric(y_sub["yield_pct"], errors="coerce")
+        y_sub = y_sub.dropna(subset=["date", "yield_pct"]).sort_values("date")
+        if not y_sub.empty:
+            latest_benchmarks["date"] = str(y_sub["date"].max())
+            for bk in ("CGB", "CDB"):
+                bk_df = y_sub[y_sub["curve_key"] == bk]
+                for ten in bench_tenors:
+                    t_df = bk_df[bk_df["tenor"] == ten].drop_duplicates(subset=["date"], keep="last").set_index("date")["yield_pct"]
+                    if t_df.empty:
+                        continue
+                    latest_benchmarks[bk][ten] = round(float(t_df.iloc[-1]), 4)
+                    union_idx = sorted(set(t_df.index.tolist()) | set(weekly_dates))
+                    aligned = t_df.reindex(union_idx).ffill().reindex(weekly_dates)
+                    weekly_benchmarks[bk][ten] = [
+                        None if pd.isna(v) else round(float(v), 4)
+                        for v in aligned.tolist()
+                    ]
+
+    avail_methods = list(dict.fromkeys(work["method"].astype(str).tolist()))
+    ordered_methods = [m for m in ("余额平均", "中位数") if m in avail_methods] + [
+        m for m in avail_methods if m not in ("余额平均", "中位数")
+    ]
+
+    by_method: dict[str, Any] = {}
+    all_provs_set: set[str] = set()
+    max_cities = 0
+
+    for method in ordered_methods:
+        sub = work[work["method"] == method].copy()
+        if sub.empty:
+            continue
+        m_latest = str(sub["date"].max())
+        m_latest_dt = pd.to_datetime(m_latest)
+        cutoff_active = (m_latest_dt - pd.Timedelta(days=30)).strftime("%Y-%m-%d")
+        sub["key"] = sub["province"].astype(str) + "|" + sub["city"].astype(str)
+
+        # Latest row per city (within last 30 calendar days so stale/matured issuers don't distort live rankings)
+        latest_per_city = sub.groupby("key", as_index=False).last()
+        active_df = latest_per_city[latest_per_city["date"] >= cutoff_active].copy()
+        if active_df.empty:
+            active_df = latest_per_city.copy()
+
+        # Precompute grouped series for deltas & percentile lookup
+        rows: list[dict[str, Any]] = []
+        active_keys = set(active_df["key"].tolist())
+        grouped_city = {k: g.sort_values("date") for k, g in sub[sub["key"].isin(active_keys)].groupby("key")}
+
+        for _, rec in active_df.iterrows():
+            k = str(rec["key"])
+            prov = str(rec["province"])
+            city = str(rec["city"])
+            c_dt = str(rec["date"])
+            val = float(rec["spread_bp"])
+            g = grouped_city.get(k)
+            chg_5d = None
+            chg_1m = None
+            hist_pct = None
+            if g is not None and not g.empty:
+                c_dt_obj = pd.to_datetime(c_dt)
+                g_dates = g["date"].tolist()
+                g_vals = g["spread_bp"].to_numpy(dtype=float)
+                p5 = None
+                p1m = None
+                for gd, gv in zip(reversed(g_dates[:-1]), reversed(g_vals[:-1])):
+                    gap = (c_dt_obj - pd.to_datetime(gd)).days
+                    if p5 is None and gap >= 5:
+                        p5 = float(gv)
+                    if gap >= 20:
+                        p1m = float(gv)
+                        break
+                if p5 is not None:
+                    chg_5d = round(val - p5, 2)
+                if p1m is not None:
+                    chg_1m = round(val - p1m, 2)
+                if len(g_vals) >= 2:
+                    hist_pct = round(float((g_vals <= val).mean() * 100.0), 1)
+
+            all_provs_set.add(prov)
+            rows.append({
+                "key": k,
+                "province": prov,
+                "city": city,
+                "latest_date": c_dt,
+                "spread_bp": round(val, 2),
+                "chg_5d_bp": chg_5d,
+                "chg_1m_bp": chg_1m,
+                "hist_pct": hist_pct,
+            })
+
+        rows.sort(key=lambda r: r["spread_bp"], reverse=True)
+        max_cities = max(max_cities, len(rows))
+
+        # Per-province rollups
+        prov_summary: list[dict[str, Any]] = []
+        r_df = pd.DataFrame(rows)
+        if not r_df.empty:
+            for prov, p_grp in r_df.groupby("province"):
+                p_sorted = p_grp.sort_values("spread_bp", ascending=False)
+                prov_summary.append({
+                    "province": str(prov),
+                    "city_count": int(len(p_sorted)),
+                    "median_bp": round(float(p_sorted["spread_bp"].median()), 2),
+                    "mean_bp": round(float(p_sorted["spread_bp"].mean()), 2),
+                    "max_city": str(p_sorted.iloc[0]["city"]),
+                    "max_bp": round(float(p_sorted.iloc[0]["spread_bp"]), 2),
+                    "min_city": str(p_sorted.iloc[-1]["city"]),
+                    "min_bp": round(float(p_sorted.iloc[-1]["spread_bp"]), 2),
+                })
+            prov_summary.sort(key=lambda x: x["median_bp"], reverse=True)
+
+        # Weekly history matrix aligned to shared weekly_dates
+        piv = (
+            sub[sub["date"].isin(set(weekly_dates)) & sub["key"].isin(active_keys)]
+            .pivot_table(index="date", columns="key", values="spread_bp", aggfunc="last")
+            .reindex(weekly_dates)
+        )
+        hist_series: dict[str, list[float | None]] = {}
+        for col in piv.columns:
+            hist_series[str(col)] = [
+                None if (v is None or pd.isna(v) or math.isnan(float(v)) or math.isinf(float(v))) else round(float(v), 2)
+                for v in piv[col].tolist()
+            ]
+
+        by_method[method] = {
+            "method": method,
+            "latest_date": m_latest,
+            "cities_covered": len(rows),
+            "rows": rows,
+            "province_summary": prov_summary,
+            "history": {
+                "dates": weekly_dates,
+                "series": hist_series,
+            },
+        }
+
+    ordered_provs = [p for p in PROVINCES_31 if p in all_provs_set]
+    return {
+        "has_data": bool(by_method),
+        "methods": ordered_methods,
+        "default_method": ordered_methods[0] if ordered_methods else "",
+        "latest_date": global_latest,
+        "cities_covered": max_cities,
+        "provinces": ordered_provs,
+        "latest_benchmarks": latest_benchmarks,
+        "weekly_benchmarks": weekly_benchmarks,
+        "by_method": by_method,
+    }

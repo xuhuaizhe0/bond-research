@@ -1,5 +1,5 @@
-project_name: "中国城投债信用利差监控与定价研究系统 (V2.1)"
-calc_version: "2.1.0"
+project_name: "中国城投债信用利差监控与定价研究系统 (V2.2)"
+calc_version: "2.2.0"
 start_date: "2015-01-01"
 incremental_lookback_days: 5
 
@@ -434,3 +434,12 @@ regional:
       青海: "L020036739"
       宁夏: "L020036740"
       新疆: "L020036741"
+  ifind_city_edb_ranges:
+    余额平均:
+      prefix: "L"
+      start: 20049665
+      end: 20050019
+    中位数:
+      prefix: "L"
+      start: 20043308
+      end: 20043641

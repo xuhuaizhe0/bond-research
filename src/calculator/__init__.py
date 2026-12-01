@@ -3,7 +3,7 @@
 from .alerts import AlertItem, evaluate_alerts
 from .backtest import compute_forward_holding_stats, compute_wealth_nav_comparison
 from .events import build_event_trajectories, build_single_event_cross_rating, compute_event_study_summary
-from .regional import compute_regional_analytics
+from .regional import build_city_spreads_bundle, compute_regional_analytics
 from .scenario import (
     DEFAULT_MOD_DURATION_BY_TENOR,
     ScenarioInput,
@@ -35,6 +35,7 @@ __all__ = [
     "build_scenario_matrix",
     "build_single_event_cross_rating",
     "build_thermometer_table",
+    "build_city_spreads_bundle",
     "compute_all_spreads",
     "compute_event_study_summary",
     "compute_forward_holding_stats",

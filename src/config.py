@@ -29,6 +29,7 @@ class AppPaths:
     wealth_indices_file: Path
     macro_drivers_file: Path
     regional_spreads_file: Path
+    city_spreads_file: Path
     revision_log_file: Path
     status_file: Path
     latest_report_file: Path
@@ -65,6 +66,7 @@ def resolve_paths(config: dict[str, Any], root: Path | None = None) -> AppPaths:
         wealth_indices_file=processed_dir / "wealth_indices.parquet",
         macro_drivers_file=processed_dir / "macro_drivers.parquet",
         regional_spreads_file=processed_dir / "regional_spreads.parquet",
+        city_spreads_file=processed_dir / "city_spreads.parquet",
         revision_log_file=processed_dir / "revision_log.parquet",
         status_file=processed_dir / "update_status.json",
         latest_report_file=processed_dir / "latest_report.html",

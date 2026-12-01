@@ -18,6 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.calculator.alerts import evaluate_alerts
+from src.calculator.regional import build_city_spreads_bundle
 from src.calculator.scenario import DEFAULT_MOD_DURATION_BY_TENOR, estimate_curve_rolldown_and_convexity
 from src.calculator.v2_bundle import build_v2_analytics_bundle
 from src.config import load_config, resolve_paths
@@ -166,11 +167,13 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
     mgr = YieldDataManager(cfg, paths)
 
     metrics_df = mgr.load_spread_metrics()
+    yield_df = mgr.load_yield_curves()
     funding_df = mgr.load_funding_rates()
     rev_df = mgr.load_revision_log()
     wealth_df = mgr.load_wealth_indices()
     macro_df = mgr.load_macro_drivers()
     regional_df = mgr.load_regional_spreads()
+    city_df = mgr.load_city_spreads()
     status = mgr.load_status()
 
     if metrics_df.empty:
@@ -242,6 +245,7 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
         "total_wealth_rows": status.get("total_wealth_rows", len(wealth_df)),
         "total_macro_rows": status.get("total_macro_rows", len(macro_df)),
         "total_regional_rows": status.get("total_regional_rows", len(regional_df)),
+        "total_city_rows": status.get("total_city_rows", len(city_df)),
         "revisions_recorded": status.get("revisions_recorded", len(revisions_list)),
         "target_ratings": ratings_order,
         "display_tenors": list(cfg.get("display_tenors", ["1Y", "3Y", "5Y"])),
@@ -433,10 +437,15 @@ def build_static_site(config_path: Path | None = None, docs_dir: Path | None = N
     v2_path = data_dir / "v2_backtest.json"
     _write_json(v2_path, v2_payload)
 
+    city_payload = build_city_spreads_bundle(city_df, yield_df)
+    city_path = data_dir / "city_spreads.json"
+    _write_json(city_path, city_payload)
+
     return {
         "bootstrap": bootstrap_path,
         "series": series_path,
         "v2_backtest": v2_path,
+        "city_spreads": city_path,
         "plotly_js": assets_dir / "plotly.min.js",
     }
 

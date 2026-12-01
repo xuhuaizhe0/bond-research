@@ -96,6 +96,9 @@ def test_bootstrap_overview_structure_events_quality(base_url: str) -> None:
     v2 = _assert_strict_json(requests.get(f"{base_url}/api/v2_backtest", timeout=15))
     assert "wealth_nav" in v2 and "macro" in v2 and "regional" in v2
 
+    ct = _assert_strict_json(requests.get(f"{base_url}/api/city_spreads", timeout=15))
+    assert "by_method" in ct
+
 
 def test_scenario_endpoint_exact_math(base_url: str) -> None:
     resp = requests.post(

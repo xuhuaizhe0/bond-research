@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>中国城投债定价与信用利差研究系统 (V2.1)</title>
+  <title>中国城投债定价与信用利差研究系统 (V2.2)</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231e40af'/%3E%3Cpath d='M14 44 L26 30 L36 36 L50 18' stroke='%23ffffff' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
   <script src="./assets/plotly.min.js"></script>
@@ -510,6 +510,47 @@
               </div>
             </div>
             <div id="regionalBody"></div>
+          </div>
+
+          <div class="card" id="cityCard">
+            <div class="card-head">
+              <div>
+                <h2>200+ 地级市城投信用利差下钻与参考估算到期收益率</h2>
+                <p class="card-sub">接入同花顺 iFinD 全国地级市城投信用利差（2015至今，余额平均/中位数），并按“信用利差 + 国债/国开债基准利率”近似估算参考到期收益率。</p>
+              </div>
+              <div class="inline-controls">
+                <label class="inline-label">统计口径
+                  <select id="ctMethod"></select>
+                </label>
+                <label class="inline-label">省份下钻
+                  <select id="ctProvince"></select>
+                </label>
+                <label class="inline-label">城市搜索
+                  <input type="text" id="ctSearch" placeholder="如：苏州、遵义" style="width:120px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;" />
+                </label>
+                <label class="inline-label">YTM 参考基准
+                  <select id="ctYtmBench">
+                    <option value="CGB" selected>中债国债</option>
+                    <option value="CDB">中债国开债</option>
+                  </select>
+                </label>
+                <label class="inline-label">基准期限
+                  <select id="ctYtmTenor">
+                    <option value="1Y">1Y</option>
+                    <option value="2Y">2Y</option>
+                    <option value="3Y" selected>3Y</option>
+                    <option value="5Y">5Y</option>
+                  </select>
+                </label>
+                <label class="inline-label">图表指标
+                  <select id="ctChartMode">
+                    <option value="spread" selected>信用利差 (BP)</option>
+                    <option value="ytm">参考估算 YTM (%)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div id="cityBody"></div>
           </div>
         </section>
 

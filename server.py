@@ -31,6 +31,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.calculator.alerts import evaluate_alerts
 from src.calculator.events import build_event_trajectories, build_single_event_cross_rating, compute_event_study_summary
+from src.calculator.regional import build_city_spreads_bundle
 from src.calculator.scenario import (
     DEFAULT_MOD_DURATION_BY_TENOR,
     ScenarioInput,
@@ -126,6 +127,8 @@ class DataStore:
         self._wealth_df: pd.DataFrame = pd.DataFrame()
         self._macro_df: pd.DataFrame = pd.DataFrame()
         self._regional_df: pd.DataFrame = pd.DataFrame()
+        self._yield_df: pd.DataFrame = pd.DataFrame()
+        self._city_df: pd.DataFrame = pd.DataFrame()
         self._status: dict[str, Any] = {}
         self.reload(force=True)
 
@@ -151,6 +154,8 @@ class DataStore:
             self._wealth_df = mgr.load_wealth_indices()
             self._macro_df = mgr.load_macro_drivers()
             self._regional_df = mgr.load_regional_spreads()
+            self._yield_df = mgr.load_yield_curves()
+            self._city_df = mgr.load_city_spreads()
             self._status = mgr.load_status()
             self._last_marker = marker
 
@@ -163,6 +168,11 @@ class DataStore:
         self.reload(force=False)
         with self._lock:
             return self._config, self._metrics_df, self._wealth_df, self._macro_df, self._regional_df
+
+    def snapshot_city(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        self.reload(force=False)
+        with self._lock:
+            return self._city_df, self._yield_df
 
 
 class UpdateRunner:
@@ -631,6 +641,11 @@ def create_app(config_path: Path | None = None) -> Starlette:
         bundle = build_v2_analytics_bundle(metrics_df, wealth_df, macro_df, regional_df, cfg)
         return _json_response(bundle)
 
+    async def api_city_spreads(request: Request) -> Response:
+        city_df, yield_df = store.snapshot_city()
+        bundle = build_city_spreads_bundle(city_df, yield_df)
+        return _json_response(bundle)
+
     async def api_update(request: Request) -> Response:
         try:
             body = await request.json()
@@ -711,6 +726,7 @@ def create_app(config_path: Path | None = None) -> Starlette:
         Route("/api/scenario", api_scenario, methods=["POST"]),
         Route("/api/events", api_events),
         Route("/api/v2_backtest", api_v2_backtest),
+        Route("/api/city_spreads", api_city_spreads),
         Route("/api/quality", api_quality),
         Route("/api/update", api_update, methods=["POST"]),
         Route("/api/update/status", api_update_status),

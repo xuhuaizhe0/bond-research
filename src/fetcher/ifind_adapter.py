@@ -4,12 +4,31 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any, Iterable, Sequence
 
 import pandas as pd
 
 from .base import BaseYieldAdapter, empty_yield_frame, normalize_tenor, standardize_yield_frame
+from .regional_adapter import normalize_province
+
+CITY_COLUMNS = ["date", "province", "city", "method", "edb_code", "spread_bp", "source"]
+
+
+def parse_city_index_name(index_name: Any) -> tuple[str, str] | tuple[None, None]:
+    """Extract (normalized_province, city) strictly from '分地市:<province>:<city>' EDB names."""
+    text = str(index_name or "").strip()
+    if not text or "分地市" not in text or "分区县" in text:
+        return None, None
+    m = re.search(r"分地市[:：]([^:：]+)[:：]([^:：]+)$", text)
+    if not m:
+        return None, None
+    prov = normalize_province(m.group(1))
+    city = m.group(2).strip()
+    if not prov or not city:
+        return None, None
+    return prov, city
 
 
 def load_ifind_credentials(credential_file: str | Path | None = None) -> tuple[str, str]:
@@ -339,6 +358,85 @@ class IFinDAdapter(BaseYieldAdapter):
             df[["date", "province", "rating", "tenor", "spread_bp", "yield_pct", "source"]]
             .drop_duplicates(subset=["date", "province", "rating", "tenor"], keep="last")
             .sort_values(["date", "rating", "tenor", "province"])
+            .reset_index(drop=True)
+        )
+
+    def fetch_city_credit_spreads(
+        self,
+        methods: Sequence[str] | None,
+        start_date: str,
+        end_date: str,
+        *,
+        active_codes_by_method: dict[str, list[str]] | None = None,
+    ) -> pd.DataFrame:
+        """Fetch 200+ prefecture-level city LGFV credit spreads (BP) via iFinD THS_EDB."""
+        empty = pd.DataFrame({
+            "date": pd.Series(dtype="object"),
+            "province": pd.Series(dtype="object"),
+            "city": pd.Series(dtype="object"),
+            "method": pd.Series(dtype="object"),
+            "edb_code": pd.Series(dtype="object"),
+            "spread_bp": pd.Series(dtype="float64"),
+            "source": pd.Series(dtype="object"),
+        })
+        if not self.enabled:
+            return empty
+
+        ranges_cfg = (self.config.get("regional", {}) or {}).get("ifind_city_edb_ranges", {}) or {}
+        targets = list(methods) if methods is not None else list(ranges_cfg.keys())
+        code_to_method: dict[str, str] = {}
+        for m_name in targets:
+            if active_codes_by_method and active_codes_by_method.get(m_name):
+                for code in active_codes_by_method[m_name]:
+                    c_str = str(code).strip()
+                    if c_str:
+                        code_to_method[c_str] = m_name
+                continue
+            spec = ranges_cfg.get(m_name, {}) or {}
+            start_num = spec.get("start")
+            end_num = spec.get("end")
+            prefix = str(spec.get("prefix", "L")).strip()
+            if start_num is not None and end_num is not None:
+                for num in range(int(start_num), int(end_num) + 1):
+                    code_to_method[f"{prefix}{num:09d}"] = str(m_name).strip()
+        if not code_to_method:
+            return empty
+
+        raw_df = self._fetch_edb_batches(list(code_to_method.keys()), start_date, end_date)
+        if raw_df.empty or "index_name" not in raw_df.columns:
+            return empty
+
+        df = raw_df.copy()
+        df["edb_code"] = df["id"].astype(str).str.strip()
+        df = df[df["edb_code"].isin(code_to_method.keys())].copy()
+        if df.empty:
+            return empty
+
+        # Parse unique edb_code -> (province, city) once instead of row-by-row regex
+        meta_map: dict[str, tuple[str, str]] = {}
+        for cid, first_name in df.groupby("edb_code")["index_name"].first().items():
+            prov, city = parse_city_index_name(first_name)
+            if prov and city:
+                meta_map[str(cid)] = (prov, city)
+
+        df = df[df["edb_code"].isin(meta_map.keys())].copy()
+        if df.empty:
+            return empty
+
+        df["province"] = df["edb_code"].map(lambda c: meta_map[c][0])
+        df["city"] = df["edb_code"].map(lambda c: meta_map[c][1])
+        df["method"] = df["edb_code"].map(code_to_method)
+        df["date"] = pd.to_datetime(df["time"], errors="coerce").dt.strftime("%Y-%m-%d")
+        df["spread_bp"] = pd.to_numeric(df["value"], errors="coerce")
+        df["source"] = "ifind_edb"
+        df = df.dropna(subset=["date", "province", "city", "method", "spread_bp"])
+        if df.empty:
+            return empty
+
+        return (
+            df[CITY_COLUMNS]
+            .drop_duplicates(subset=["date", "province", "city", "method"], keep="last")
+            .sort_values(["date", "method", "province", "city"])
             .reset_index(drop=True)
         )
 

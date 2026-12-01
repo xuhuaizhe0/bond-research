@@ -25,10 +25,19 @@ const STATE = {
   mcRating: "AA(2)",
   rgCombo: "",
   rgProvinces: ["陕西", "云南", "天津", "山东", "河南", "贵州", "江苏", "浙江", "全国"],
+  ctMethod: "",
+  ctProvince: "全部",
+  ctSearch: "",
+  ctYtmBench: "CGB",
+  ctYtmTenor: "3Y",
+  ctChartMode: "spread",
+  ctSelectedCities: ["江苏|苏州市", "江苏|徐州市", "浙江|宁波市", "河北|石家庄市", "山东|淄博市", "贵州|遵义市"],
   boot: null,
   series: null,
   v2: null,
   v2Promise: null,
+  city: null,
+  cityPromise: null,
 };
 
 const RATING_COLORS = {
@@ -1260,13 +1269,22 @@ function renderV2QualityTable(cov) {
       status: x.status || "-",
     })),
     {
-      kind: "31省区域利差 (手动导入)",
+      kind: "31省区域利差 (iFinD/手动)",
       key: "REGIONAL_31",
       name: `已覆盖省份 ${reg.provinces_covered ?? 0}/31`,
       earliest: reg.earliest_date || "-",
       latest: reg.latest_date || "-",
       rows: reg.rows ?? 0,
       status: reg.has_data ? "正常" : "待导入",
+    },
+    {
+      kind: "地级市信用利差 (iFinD)",
+      key: "CITY_SPREADS",
+      name: `已覆盖 ${(cov.city || {}).cities_covered ?? 0} 市 / ${(cov.city || {}).provinces_covered ?? 0} 省`,
+      earliest: (cov.city || {}).earliest_date || "-",
+      latest: (cov.city || {}).latest_date || "-",
+      rows: (cov.city || {}).rows ?? 0,
+      status: (cov.city || {}).has_data ? "正常" : "未接入",
     },
   ];
   wrap.innerHTML = `<table class="fin-table">
@@ -1759,6 +1777,212 @@ function plotLineOrDual(containerId, traces, layoutExtra) {
   });
 }
 
+async function ensureCityData() {
+  if (STATE.city) return STATE.city;
+  if (!STATE.cityPromise) {
+    STATE.cityPromise = fetch("./data/city_spreads.json").then((res) => {
+      if (!res.ok) throw new Error("无法加载 ./data/city_spreads.json");
+      return res.json();
+    });
+  }
+  STATE.city = await STATE.cityPromise;
+  return STATE.city;
+}
+
+function renderCitySection() {
+  const ct = STATE.city;
+  const wrap = document.getElementById("cityBody");
+  if (!wrap) return;
+  if (!ct || !ct.has_data) {
+    wrap.innerHTML = `<p class="card-sub">暂无地级市城投信用利差数据，请运行 <code>run_update.py</code> 获取 iFinD 地级市序列后重建。</p>`;
+    return;
+  }
+
+  const mSel = document.getElementById("ctMethod");
+  const methods = ct.methods || [];
+  if (mSel && methods.length > 0 && mSel.options.length !== methods.length) {
+    mSel.innerHTML = methods.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+  }
+  const activeMethod = STATE.ctMethod && ct.by_method?.[STATE.ctMethod] ? STATE.ctMethod : (ct.default_method || methods[0]);
+  STATE.ctMethod = activeMethod;
+  if (mSel && activeMethod) mSel.value = activeMethod;
+
+  const pSel = document.getElementById("ctProvince");
+  const provList = ["全部", ...(ct.provinces || [])];
+  if (pSel && pSel.options.length !== provList.length) {
+    pSel.innerHTML = provList.map((p) => `<option value="${esc(p)}">${esc(p === "全部" ? "全部省份 (全国)" : p)}</option>`).join("");
+  }
+  if (pSel) pSel.value = provList.includes(STATE.ctProvince) ? STATE.ctProvince : "全部";
+
+  const mObj = ct.by_method?.[activeMethod];
+  if (!mObj) return;
+
+  const benchKey = STATE.ctYtmBench || "CGB";
+  const benchTenor = STATE.ctYtmTenor || "3Y";
+  const benchLabel = benchKey === "CGB" ? `中债国债 ${benchTenor}` : `中债国开 ${benchTenor}`;
+  const refBenchYield = ct.latest_benchmarks?.[benchKey]?.[benchTenor] ?? null;
+
+  const kw = (STATE.ctSearch || "").trim();
+  const filteredRows = (mObj.rows || [])
+    .filter((r) => (STATE.ctProvince === "全部" || r.province === STATE.ctProvince))
+    .filter((r) => (!kw || r.city.includes(kw) || r.province.includes(kw)))
+    .map((r) => ({
+      ...r,
+      est_ytm_pct: refBenchYield !== null ? Number((r.spread_bp / 100.0 + refBenchYield).toFixed(4)) : null,
+    }));
+
+  const sortedSpreads = filteredRows.map((r) => r.spread_bp).sort((a, b) => a - b);
+  const midSpread = sortedSpreads.length > 0 ? sortedSpreads[Math.floor(sortedSpreads.length / 2)] : null;
+  const midYtm = midSpread !== null && refBenchYield !== null ? midSpread / 100.0 + refBenchYield : null;
+  const topCity = filteredRows[0];
+  const lowCity = filteredRows[filteredRows.length - 1];
+
+  wrap.innerHTML = `
+    <div class="kpi-grid kpi-grid-4">
+      <div class="kpi-card highlight">
+        <div class="kpi-label">筛选覆盖地级市</div>
+        <div class="kpi-value num">${filteredRows.length} / ${mObj.cities_covered ?? 0} 市</div>
+        <div class="kpi-sub">最新日：${esc(mObj.latest_date || "-")} (${esc(activeMethod)})</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">当前区间中位信用利差</div>
+        <div class="kpi-value num">${fmtNum(midSpread, 2)} BP</div>
+        <div class="kpi-sub">基准利率：${esc(benchLabel)} = ${fmtNum(refBenchYield, 4, false, "%")}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">中位参考估算到期收益率</div>
+        <div class="kpi-value num">${fmtNum(midYtm, 2, false, "%")}</div>
+        <div class="kpi-sub">≈ 城市信用利差 + ${esc(benchLabel)} 利率</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">利差极值城市（高 / 低）</div>
+        <div class="kpi-value num" style="font-size:16px">${topCity ? `${esc(topCity.city)} ${fmtNum(topCity.spread_bp, 1)}` : "-"}</div>
+        <div class="kpi-sub">${lowCity ? `最低：${esc(lowCity.city)} ${fmtNum(lowCity.spread_bp, 1)} BP` : "-"}</div>
+      </div>
+    </div>
+    <div class="chart-box mt-12" id="chartCityBar"></div>
+    <div class="mt-12">
+      <div class="kpi-label">多城市历史走势对比（点击下方城市标签增删曲线，切换顶部“参考估算 YTM”可看绝对收益率走势）：</div>
+      <div class="chip-grid" id="cityToggleBar"></div>
+    </div>
+    <div class="chart-box mt-12" id="chartCityHistory"></div>
+    <div class="table-wrap mt-12" style="max-height:460px;overflow-y:auto;">
+      <table class="fin-table">
+        <thead><tr>
+          <th>省份</th><th>地级市</th><th>最新日期</th>
+          <th class="num-col">信用利差(BP)</th><th class="num-col">参考估算YTM(%)</th>
+          <th class="num-col">近1周变动(BP)</th><th class="num-col">近1月变动(BP)</th><th class="num-col">2015至今分位(%)</th>
+        </tr></thead>
+        <tbody>${filteredRows.length === 0
+          ? `<tr><td colspan="8" style="text-align:center;color:#64748b;">未找到匹配的地级市</td></tr>`
+          : filteredRows
+              .map((r) => `<tr>
+                <td>${esc(r.province)}</td>
+                <td><strong>${esc(r.city)}</strong></td>
+                <td class="num-col">${esc(r.latest_date)}</td>
+                <td class="num-col">${fmtNum(r.spread_bp, 2)}</td>
+                <td class="num-col"><strong>${fmtNum(r.est_ytm_pct, 2, false, "%")}</strong></td>
+                <td class="num-col">${fmtNum(r.chg_5d_bp, 2, true)}</td>
+                <td class="num-col">${fmtNum(r.chg_1m_bp, 2, true)}</td>
+                <td class="num-col">${fmtNum(r.hist_pct, 1)}</td>
+              </tr>`)
+              .join("")}</tbody>
+      </table>
+    </div>
+    <p class="footnote">口径说明：地级市序列取自同花顺 iFinD 全国分地市城投信用利差聚合指标；参考估算到期收益率 = 地级市信用利差 / 100 + 同日中债国债（或国开债）对应期限收益率，仅用于跨区域近似比较。</p>
+  `;
+
+  // Bar chart: all filtered cities when province selected, else Top 30 widest
+  const isYtmMode = STATE.ctChartMode === "ytm";
+  const barRows = (STATE.ctProvince === "全部" && !kw ? filteredRows.slice(0, 30) : filteredRows).slice().reverse();
+  const barX = barRows.map((r) => (isYtmMode ? r.est_ytm_pct : r.spread_bp));
+  const barTitle = `${mObj.latest_date} · ${STATE.ctProvince === "全部" && !kw ? "全国前30高利差地级市" : `${STATE.ctProvince}各地级市`} ${isYtmMode ? `参考估算YTM (${benchLabel})` : `信用利差 (${activeMethod})`}`;
+  plotLineOrDual("chartCityBar", [
+    {
+      y: barRows.map((r) => (STATE.ctProvince === "全部" ? `${r.province}·${r.city}` : r.city)),
+      x: barX,
+      name: isYtmMode ? "参考估算YTM(%)" : "信用利差(BP)",
+      type: "bar",
+      orientation: "h",
+      marker: { color: isYtmMode ? "#0d9488" : "#1d4ed8" },
+    },
+  ], {
+    title: barTitle,
+    height: Math.max(340, barRows.length * 22 + 120),
+    margin: { l: 120, r: 30, t: 48, b: 60 },
+    xaxis: { title: isYtmMode ? "参考估算到期收益率 (%)" : "信用利差 (BP)" },
+  });
+
+  // Toggle chips for multi-city history
+  const histSeries = mObj.history?.series || {};
+  const candidateRows = filteredRows.filter((r) => Array.isArray(histSeries[r.key]));
+  const chipPool = candidateRows.slice(0, 24);
+  STATE.ctSelectedCities.forEach((k) => {
+    if (Array.isArray(histSeries[k]) && !chipPool.some((x) => x.key === k)) {
+      const found = (mObj.rows || []).find((r) => r.key === k);
+      if (found) chipPool.unshift(found);
+    }
+  });
+  const toggleBar = document.getElementById("cityToggleBar");
+  if (toggleBar) {
+    toggleBar.innerHTML = chipPool
+      .map((r) => {
+        const on = STATE.ctSelectedCities.includes(r.key);
+        return `<span class="prov-chip clickable ${on ? "active" : ""}" data-city="${esc(r.key)}">${esc(r.province)}·${esc(r.city)}</span>`;
+      })
+      .join("");
+    toggleBar.querySelectorAll(".prov-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const k = chip.dataset.city;
+        STATE.ctSelectedCities = STATE.ctSelectedCities.includes(k)
+          ? STATE.ctSelectedCities.filter((x) => x !== k)
+          : [...STATE.ctSelectedCities, k];
+        renderCityHistoryChart(ct, mObj);
+        toggleBar.querySelectorAll(".prov-chip").forEach((c) => c.classList.toggle("active", STATE.ctSelectedCities.includes(c.dataset.city)));
+      });
+    });
+  }
+  renderCityHistoryChart(ct, mObj);
+}
+
+function renderCityHistoryChart(ct, mObj) {
+  const dates = mObj.history?.dates || [];
+  const series = mObj.history?.series || {};
+  const startIdx = getTimeframeStartIdx(dates, STATE.timeframe);
+  const dSlice = dates.slice(startIdx);
+  const isYtmMode = STATE.ctChartMode === "ytm";
+  const benchKey = STATE.ctYtmBench || "CGB";
+  const benchTenor = STATE.ctYtmTenor || "3Y";
+  const benchArr = (ct.weekly_benchmarks?.[benchKey]?.[benchTenor] || []).slice(startIdx);
+  const palette = ["#1d4ed8", "#d97706", "#0d9488", "#dc2626", "#7c3aed", "#0284c7", "#16a34a", "#ea580c"];
+
+  const traces = STATE.ctSelectedCities
+    .filter((k) => Array.isArray(series[k]))
+    .map((k, idx) => {
+      const rawArr = series[k].slice(startIdx);
+      const yArr = isYtmMode
+        ? rawArr.map((v, i) => (v !== null && v !== undefined && benchArr[i] !== null && benchArr[i] !== undefined ? Number((v / 100.0 + benchArr[i]).toFixed(4)) : null))
+        : rawArr;
+      return {
+        x: dSlice,
+        y: yArr,
+        name: k.replace("|", "·"),
+        type: "scatter",
+        mode: "lines",
+        line: { color: palette[idx % palette.length], width: 1.9 },
+      };
+    });
+
+  plotLineOrDual("chartCityHistory", traces, {
+    title: `多城市城投 ${isYtmMode ? `参考估算到期收益率 (% · 加${benchKey === "CGB" ? "国债" : "国开"}${benchTenor})` : `信用利差 (${mObj.method})`} 历史走势对比`,
+    height: 380,
+    hovermode: "x unified",
+    margin: { l: 55, r: 25, t: 48, b: 88 },
+    legend: { orientation: "h", x: 0.5, xanchor: "center", y: -0.22, yanchor: "top" },
+    yaxis: { title: isYtmMode ? "参考估算 YTM (%)" : "信用利差 (BP)" },
+  });
+}
+
 async function refreshActivePage() {
   if (!STATE.boot || !STATE.series) return;
   if (STATE.page === "overview") renderOverview();
@@ -1771,7 +1995,11 @@ async function refreshActivePage() {
       await ensureV2Data();
       if (STATE.page === "backtest") renderBacktest();
       else if (STATE.page === "macro") renderMacro();
-      else if (STATE.page === "regional") renderRegional();
+      else if (STATE.page === "regional") {
+        renderRegional();
+        await ensureCityData();
+        renderCitySection();
+      }
     } catch (err) {
       showToast(`V2.0 数据加载失败：${err.message}`, "error", 6000);
     }
@@ -2004,6 +2232,22 @@ async function bootstrapStaticApp() {
       renderRegional();
     });
   }
+  ["ctMethod", "ctProvince", "ctYtmBench", "ctYtmTenor", "ctChartMode"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("change", (e) => {
+        STATE[id] = e.target.value;
+        ensureCityData().then(renderCitySection);
+      });
+    }
+  });
+  const ctSearchEl = document.getElementById("ctSearch");
+  if (ctSearchEl) {
+    ctSearchEl.addEventListener("input", (e) => {
+      STATE.ctSearch = e.target.value;
+      ensureCityData().then(renderCitySection);
+    });
+  }
   const tplBtn = document.getElementById("btnDownloadRegionalTemplate");
   if (tplBtn) {
     tplBtn.addEventListener("click", async () => {
@@ -2019,6 +2263,7 @@ async function bootstrapStaticApp() {
   window.addEventListener("resize", resizeVisiblePlots);
   await refreshActivePage();
   ensureV2Data().catch(() => {});
+  ensureCityData().catch(() => {});
 }
 
 document.addEventListener("DOMContentLoaded", () => {
